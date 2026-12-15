@@ -261,6 +261,16 @@ SSID 1 : GSBWIFI
         self.assertIn("Yönetici İzni (UAC)", humanize_win_error(tr_msg))
         self.assertIn("Yönetici İzni (UAC)", humanize_win_error("The requested operation requires elevation."))
 
+        # Single UAC guarantee: apply_dns must NOT call flush_dns_cache separately
+        from unittest.mock import patch
+        import core.dns_manager as dm
+        with patch.object(dm, "_run_elevated_netsh", return_value=(True, "ok")) as m_netsh, \
+             patch.object(dm, "flush_dns_cache") as m_flush:
+            ok, _ = dm.apply_dns(dhcp=True, interface_name="Wi-Fi")
+            self.assertTrue(ok)
+            self.assertEqual(m_netsh.call_count, 1)
+            self.assertEqual(m_flush.call_count, 0)
+
     def test_no_edevlet_in_ui(self) -> None:
         ui_dir = Path(__file__).resolve().parent.parent / "ui"
         for f in ui_dir.glob("*"):

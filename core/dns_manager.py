@@ -318,6 +318,15 @@ def _run_elevated_commands(commands: list[str]) -> tuple[bool, str]:
 
 
 def flush_dns_cache() -> tuple[bool, str]:
+    """Flush Windows DNS resolver cache (tries native dnsapi.dll first, then UAC ipconfig if needed)."""
+    try:
+        dnsapi = ctypes.WinDLL("dnsapi.dll")
+        dnsapi.DnsFlushResolverCache.restype = wintypes.BOOL
+        if dnsapi.DnsFlushResolverCache():
+            return True, "Windows DNS önbelleği temizlendi."
+    except Exception:
+        pass
+
     try:
         res = _run_hidden(["ipconfig", "/flushdns"], timeout=6)
         combined = f"{res.stdout} {res.stderr}".lower()
@@ -326,7 +335,6 @@ def flush_dns_cache() -> tuple[bool, str]:
     except Exception:
         pass
 
-    # If standard run failed or required elevation, explicitly request UAC
     ok, msg = _run_elevated_commands(["ipconfig /flushdns"])
     if ok:
         return True, "Windows DNS önbelleği yönetici izniyle temizlendi."
@@ -355,7 +363,6 @@ def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interf
     if dhcp:
         ok, msg = _run_elevated_netsh([f'netsh interface ip set dns name="{safe_iface}" source=dhcp'])
         if ok:
-            flush_dns_cache()
             return True, f"'{safe_iface}' için özel DNS kapatıldı (Otomatik / Yurt DNS aktif)."
         return False, msg
 
@@ -372,7 +379,6 @@ def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interf
 
     ok, msg = _run_elevated_netsh(cmds)
     if ok:
-        flush_dns_cache()
         label = f"{p1}" + (f", {p2}" if p2 else "")
         return True, f"'{safe_iface}' DNS sunucuları ayarlandı: {label}"
     return False, msg

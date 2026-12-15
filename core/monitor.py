@@ -637,14 +637,19 @@ class PulseEngine:
         return self.apply_dns_preset(last_id)
 
     def see_quota_disable_dns(self) -> dict[str, Any]:
-        """One-click recovery: disable custom DNS (set DHCP), flush cache, and refresh portal quota."""
-        self.add_log("info", "Kotayı görmek için özel DNS kapatılıyor ve portal sorgulanıyor…")
-        ok, msg = apply_dns(dhcp=True)
-        flush_dns_cache()
-        if not ok:
-            self.add_log("warn", msg)
-            return {"ok": False, "message": msg}
-        time.sleep(0.8)
+        """One-click recovery: disable static DNS (single UAC if needed) and refresh portal quota."""
+        cur_dns = get_current_dns()
+        if cur_dns.get("custom_dns_on"):
+            self.add_log("info", "Kotayı görmek için özel DNS kapatılıyor (tek yönetici izniyle)…")
+            ok, msg = apply_dns(dhcp=True)
+            if not ok:
+                self.add_log("warn", msg)
+                return {"ok": False, "message": msg}
+            time.sleep(0.7)
+        else:
+            self.add_log("info", "Özel DNS zaten kapalı; DNS önbelleği temizlenip portal yenileniyor…")
+            flush_dns_cache()
+
         self._refresh_network_and_warp()
         portal = self._refresh_portal()
         self._emit("state", self.get_snapshot())
