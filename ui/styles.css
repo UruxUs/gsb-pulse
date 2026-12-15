@@ -789,6 +789,24 @@ html[data-mode="advanced"] .simple-brand-inline {
 }
 #sparkline-svg { width: 100%; height: 100%; display: block; }
 
+.speedtest-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-brass);
+}
+.st-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.st-cell span { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.05em; }
+.st-cell strong { font-size: 12.5px; color: var(--text-1); }
+
 .control-card { justify-content: center; gap: 14px; }
 .control-row { display: flex; align-items: center; gap: 11px; }
 .ctrl-icon {

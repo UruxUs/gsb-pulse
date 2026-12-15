@@ -273,3 +273,77 @@ class BandwidthMeter:
             "spark_rx": list(self._history_rx),
             "spark_tx": list(self._history_tx),
         }
+
+
+def run_speed_test(max_dl_sec: float = 3.8) -> dict[str, Any]:
+    """Run a fast, quota-friendly Ping + Download + Upload test (~6-8s max, <= 8 MB)."""
+    session = requests.Session()
+    session.headers.update({"User-Agent": "GSBPulse/2.0", "Cache-Control": "no-cache"})
+
+    ping_ms: int | None = None
+    dl_mbps = 0.0
+    ul_mbps = 0.0
+    total_bytes = 0
+
+    try:
+        # 1. Warm up TLS & measure HTTP RTT
+        t_p0 = time.perf_counter()
+        pr = session.get("https://speed.cloudflare.com/__down?bytes=0", timeout=5.0)
+        if pr.status_code >= 400:
+            return {"ok": False, "message": f"Hız testi sunucusu yanıt vermedi (HTTP {pr.status_code})."}
+        # Second tiny request on keep-alive socket for true RTT without TLS overhead
+        t_p1 = time.perf_counter()
+        session.get("https://speed.cloudflare.com/__down?bytes=0", timeout=4.0)
+        ping_ms = max(1, int(round((time.perf_counter() - t_p1) * 1000)))
+
+        # 2. Time-capped streaming Download (max 8 MB or max_dl_sec seconds)
+        dl_bytes = 0
+        t_dl0 = time.perf_counter()
+        with session.get("https://speed.cloudflare.com/__down?bytes=8000000", stream=True, timeout=6.0) as resp:
+            resp.raise_for_status()
+            for chunk in resp.iter_content(chunk_size=32768):
+                if not chunk:
+                    continue
+                dl_bytes += len(chunk)
+                if (time.perf_counter() - t_dl0) >= max_dl_sec:
+                    break
+        dl_elapsed = max(0.05, time.perf_counter() - t_dl0)
+        dl_mbps = round((dl_bytes * 8.0) / (dl_elapsed * 1_000_000.0), 2)
+        total_bytes += dl_bytes
+
+        # 3. Adaptive Upload size so test finishes in ~1-3s regardless of link speed
+        if dl_mbps < 2.0:
+            ul_size = 256 * 1024
+        elif dl_mbps < 8.0:
+            ul_size = 768 * 1024
+        else:
+            ul_size = 2 * 1024 * 1024
+
+        payload = b"0" * ul_size
+        t_ul0 = time.perf_counter()
+        up_resp = session.post("https://speed.cloudflare.com/__up", data=payload, timeout=8.0)
+        up_resp.raise_for_status()
+        ul_elapsed = max(0.05, time.perf_counter() - t_ul0)
+        ul_mbps = round((ul_size * 8.0) / (ul_elapsed * 1_000_000.0), 2)
+        total_bytes += ul_size
+
+        used_mb = round(total_bytes / (1024.0 * 1024.0), 2)
+        return {
+            "ok": True,
+            "ping_ms": ping_ms,
+            "download_mbps": dl_mbps,
+            "upload_mbps": ul_mbps,
+            "used_mb": used_mb,
+            "message": f"Hız testi tamamlandı: ↓ {dl_mbps} Mbps • ↑ {ul_mbps} Mbps • {ping_ms} ms",
+        }
+    except requests.RequestException as exc:
+        return {
+            "ok": False,
+            "ping_ms": ping_ms,
+            "download_mbps": dl_mbps,
+            "upload_mbps": ul_mbps,
+            "used_mb": round(total_bytes / (1024.0 * 1024.0), 2),
+            "message": f"Hız testi tamamlanamadı: internet bağlantısı yok veya sunucuya ulaşılamıyor ({exc.__class__.__name__}).",
+        }
+    finally:
+        session.close()

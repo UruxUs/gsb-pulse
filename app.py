@@ -117,6 +117,9 @@ class DesktopAPI:
     def run_ping_suite(self) -> dict[str, Any]:
         return self.engine.run_ping_suite()
 
+    def run_speed_test(self) -> dict[str, Any]:
+        return self.engine.run_speed_test()
+
     def set_auto_logout(self, minutes: int) -> dict[str, Any]:
         return self.engine.set_auto_logout(minutes=minutes)
 

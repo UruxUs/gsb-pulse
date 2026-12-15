@@ -1037,6 +1037,34 @@
   });
 
   $("#btn-open-portal").addEventListener("click", () => api() && api().open_portal_browser());
+  $("#btn-speed-test").addEventListener("click", async () => {
+    if (!api()) return;
+    const btn = $("#btn-speed-test");
+    const strip = $("#speedtest-strip");
+    btn.disabled = true;
+    btn.textContent = "Ölçülüyor…";
+    strip.classList.remove("hidden");
+    $("#st-dl").textContent = "…";
+    $("#st-ul").textContent = "…";
+    $("#st-ping").textContent = "…";
+    try {
+      const res = await api().run_speed_test();
+      if (res && res.ok) {
+        $("#st-dl").textContent = `${res.download_mbps} Mbps`;
+        $("#st-ul").textContent = `${res.upload_mbps} Mbps`;
+        $("#st-ping").textContent = res.ping_ms != null ? `${res.ping_ms} ms` : "—";
+        showToast(res.message, "success");
+      } else {
+        $("#st-dl").textContent = "Hata";
+        $("#st-ul").textContent = "—";
+        $("#st-ping").textContent = "—";
+        showToast((res && res.message) || "Hız testi başarısız.", "warn");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Hız Testi";
+    }
+  });
   $("#btn-clear-logs").addEventListener("click", async () => {
     if (api()) { await api().clear_logs(); $("#log-console").innerHTML = ""; }
   });

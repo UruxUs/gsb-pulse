@@ -391,7 +391,10 @@
                   <h3>CANLI AĞ TRAFİĞİ</h3>
                   <span class="card-sub">Anlık indirme / yükleme</span>
                 </div>
-                <span class="mono session-xfer" id="bw-session-total">Oturum: 0.0 MB</span>
+                <div class="btn-row">
+                  <span class="mono session-xfer" id="bw-session-total">Oturum: 0.0 MB</span>
+                  <button type="button" class="secondary-btn sm" id="btn-speed-test" title="İnternet hızını ölç (~1-5 MB kullanır)">Hız Testi</button>
+                </div>
               </div>
               <div class="speed-metrics">
                 <div class="speed-box dl">
@@ -409,6 +412,11 @@
                   <path id="spark-area" fill="var(--accent-olive-soft)" d="" />
                   <path id="spark-line" fill="none" stroke="var(--accent-olive)" stroke-width="2" d="" />
                 </svg>
+              </div>
+              <div class="speedtest-strip hidden" id="speedtest-strip">
+                <div class="st-cell"><span>↓ Test DL</span><strong class="mono" id="st-dl">—</strong></div>
+                <div class="st-cell"><span>↑ Test UL</span><strong class="mono" id="st-ul">—</strong></div>
+                <div class="st-cell"><span>Ping</span><strong class="mono" id="st-ping">—</strong></div>
               </div>
             </article>
 

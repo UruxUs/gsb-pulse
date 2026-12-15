@@ -24,6 +24,7 @@ from core.network import (
     check_internet_connectivity,
     connect_to_wifi,
     get_wifi_info,
+    run_speed_test,
     scan_available_ssids,
 )
 from core.portal import GSBPortalClient, LoginResult, PendingKickContext, PortalStatus
@@ -693,6 +694,12 @@ class PulseEngine:
                 pass
             results.append({"name": name, "host": host, "ok": ok, "ms": ms})
         return {"results": results, "ts": int(time.time())}
+
+    def run_speed_test(self) -> dict[str, Any]:
+        self.add_log("info", "İnternet hız testi (Download / Upload / Ping) başlatıldı…")
+        res = run_speed_test()
+        self.add_log("success" if res.get("ok") else "warn", res.get("message", ""))
+        return res
 
     # ── Auto-Logout Timer ────────────────────────────────────────────────────
 
