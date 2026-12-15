@@ -224,6 +224,27 @@ SSID 1 : GSBWIFI
         self.assertEqual(aps[0]["channel_util_pct"], 4)
         self.assertTrue(aps[1]["is_current"])
 
+        # Regression test: ctypes.pointer(DOT11_BSSID_LIST) must assign cleanly to WLAN_CONNECTION_PARAMETERS
+        import ctypes
+        from core.wifi_bssid import (
+            DOT11_BSSID_LIST,
+            DOT11_BSSID_LIST_REVISION_1,
+            NDIS_OBJECT_TYPE_DEFAULT,
+            WLAN_CONNECTION_PARAMETERS,
+            _parse_mac_bytes,
+        )
+        bl = DOT11_BSSID_LIST()
+        bl.Header.Type = NDIS_OBJECT_TYPE_DEFAULT
+        bl.Header.Revision = DOT11_BSSID_LIST_REVISION_1
+        bl.Header.Size = ctypes.sizeof(DOT11_BSSID_LIST)
+        bl.uNumOfEntries = 1
+        bl.uTotalNumOfEntries = 1
+        for i, b in enumerate(_parse_mac_bytes("70:70:8b:68:0f:41")):
+            bl.BSSIDs[0][i] = b
+        p = WLAN_CONNECTION_PARAMETERS()
+        p.pDesiredBssidList = ctypes.pointer(bl)
+        self.assertEqual(list(p.pDesiredBssidList.contents.BSSIDs[0]), [0x70, 0x70, 0x8B, 0x68, 0x0F, 0x41])
+
     def test_dns_validation_and_packet(self) -> None:
         from core.dns_manager import _build_dns_query_packet, _validate_ipv4
         from core.network import decode_win_bytes, humanize_win_error

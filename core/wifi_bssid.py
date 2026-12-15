@@ -179,16 +179,16 @@ def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool
                 params.wlanConnectionMode = WLAN_CONNECTION_MODE_PROFILE
                 params.strProfile = ssid
                 params.pDot11Ssid = None
-                params.pDesiredBssidList = ctypes.byref(bssid_list)
+                params.pDesiredBssidList = ctypes.pointer(bssid_list)
                 params.dot11BssType = DOT11_BSS_TYPE_INFRASTRUCTURE
                 params.dwFlags = 0
 
                 # Disconnect first to force re-association to requested AP
                 wlanapi.WlanDisconnect(handle, ctypes.byref(guid), None)
-                time.sleep(0.4)
+                time.sleep(0.5)
                 err = wlanapi.WlanConnect(handle, ctypes.byref(guid), ctypes.byref(params), None)
                 if err != 0:
-                    return False, f"Modem bağlantısı Windows tarafından reddedildi (kod={err}).", False
+                    return False, f"Modem bağlantısı Windows tarafından reddedildi (kod={err}: {ctypes.FormatError(err)}).", False
             finally:
                 wlanapi.WlanFreeMemory(iface_list_ptr)
         finally:
