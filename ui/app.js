@@ -1,36 +1,34 @@
-/* GSB Pulse — Reactive WebView2 Frontend Controller */
+/* GSB Pulse v2 — Reactive Controller (Simple & Advanced Modes, BSSID Radar, DNS Manager, 4 Themes) */
 (() => {
-  const RING_CIRCUMFERENCE = 2 * Math.PI * 56; // 351.858
+  const RING_CIRCUMFERENCE = 2 * Math.PI * 56;
   let currentState = null;
   let sessionTimerBase = 0;
   let sessionTimerSyncedAt = Date.now();
   let isAuthenticated = false;
+  let autoLogoutAt = null;
+
+  let cachedModems = [];
+  let modemFilter = "gsb";
+  let selectedBssid = "";
+  let dnsBenchmarkMap = {};
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
-
-  function api() {
-    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
-  }
+  const api = () => (window.pywebview && window.pywebview.api ? window.pywebview.api : null);
 
   // ── Formatting helpers ──────────────────────────────────────────────────
   function fmtGB(mb) {
     if (mb === null || mb === undefined || isNaN(mb)) return "—";
-    if (mb >= 1024) return (mb / 1024).toFixed(2) + " GB";
-    return mb.toFixed(0) + " MB";
+    return mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : mb.toFixed(0) + " MB";
   }
-
   function fmtRingGB(mb) {
     if (mb === null || mb === undefined || isNaN(mb)) return "—";
     return (mb / 1024).toFixed(mb >= 10240 ? 1 : 2);
   }
-
   function fmtSpeed(kbps) {
     if (!kbps || kbps < 0.1) return "0 KB/s";
-    if (kbps >= 1024) return (kbps / 1024).toFixed(2) + " MB/s";
-    return kbps.toFixed(0) + " KB/s";
+    return kbps >= 1024 ? (kbps / 1024).toFixed(2) + " MB/s" : kbps.toFixed(0) + " KB/s";
   }
-
   function fmtDuration(sec) {
     sec = Math.max(0, Math.floor(sec || 0));
     const d = Math.floor(sec / 86400);
@@ -40,17 +38,14 @@
     const pad = (n) => String(n).padStart(2, "0");
     return d > 0 ? `${d}g ${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
-
   function fmtTimeAgo(ts) {
     if (!ts) return "—";
     const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
     if (diff < 10) return "Az önce";
     if (diff < 60) return `${diff} sn önce`;
     const mins = Math.floor(diff / 60);
-    if (mins < 60) return `${mins} dk önce`;
-    return `${Math.floor(mins / 60)} sa önce`;
+    return mins < 60 ? `${mins} dk önce` : `${Math.floor(mins / 60)} sa önce`;
   }
-
   function escapeHtml(str) {
     return String(str ?? "")
       .replaceAll("&", "&amp;")
@@ -60,10 +55,8 @@
   }
 
   // ── Toast notifications (native popover="manual") ───────────────────────
-  function showToast(message, type = "info", durationMs = 4500) {
-    // Suppress while modal dialog is open
+  function showToast(message, type = "info", durationMs = 4200) {
     if (document.querySelector("dialog[open]")) return;
-
     const region = $("#toast-region");
     const toast = document.createElement("div");
     toast.className = `toast-item ${type}`;
@@ -74,9 +67,7 @@
       <button type="button" class="toast-close" popovertarget="${toast.id}" popovertargetaction="hide" aria-label="Kapat">×</button>
     `;
     region.appendChild(toast);
-    try {
-      toast.showPopover();
-    } catch (_) {}
+    try { toast.showPopover(); } catch (_) {}
 
     if (typeof document.ariaNotify === "function") {
       try { document.ariaNotify(message); } catch (_) {}
@@ -84,13 +75,12 @@
       $("#sr-announcer").textContent = message;
     }
 
-    let timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!toast.contains(document.activeElement)) {
         try { toast.hidePopover(); } catch (_) {}
         toast.remove();
       }
     }, durationMs);
-
     toast.addEventListener("toggle", (e) => {
       if (e.newState === "closed") {
         clearTimeout(timer);
@@ -99,11 +89,13 @@
     });
   }
 
-  // ── Navigation ──────────────────────────────────────────────────────────
+  // ── Navigation & Simple/Advanced Mode ───────────────────────────────────
   const VIEW_TITLES = {
     dashboard: "Genel Bakış",
+    modems: "Modem & Radar",
+    dns: "DNS & Ağ Araçları",
     accounts: "Hesaplar",
-    settings: "Otomasyon & Ayarlar",
+    settings: "Ayarlar & Stil",
     logs: "Canlı Günlük",
   };
 
@@ -112,22 +104,64 @@
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
     $("#page-title").textContent = VIEW_TITLES[name] || "GSB Pulse";
     if (name === "logs") loadLogs();
+    if (name === "modems" && cachedModems.length === 0) triggerModemScan(false);
+    if (name === "dns" && currentState?.dns) renderDnsView(currentState.dns);
   }
 
-  $$(".nav-btn").forEach((btn) => {
-    btn.addEventListener("click", () => switchView(btn.dataset.view));
-  });
+  $$(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $("#topbar-account-pill").addEventListener("click", () => switchView("accounts"));
+  $("#btn-goto-modems").addEventListener("click", () => switchView("modems"));
 
-  // ── Theme Handling ──────────────────────────────────────────────────────
-  function applyTheme(theme) {
-    const t = ["dark", "light", "system"].includes(theme) ? theme : "dark";
-    document.documentElement.dataset.theme = t;
-    const sel = $("#theme-select");
-    if (sel && sel.value !== t) sel.value = t;
+  function applyUiMode(mode) {
+    const m = mode === "simple" ? "simple" : "advanced";
+    document.documentElement.dataset.mode = m;
+    $$(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.uiMode === m));
   }
 
-  // ── Render Quota Ring ───────────────────────────────────────────────────
+  $$(".mode-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const m = btn.dataset.uiMode;
+      applyUiMode(m);
+      if (api()) await api().update_settings({ ui_mode: m });
+    });
+  });
+
+  function applyTheme(theme) {
+    const valid = ["komuta", "kagit", "terminal", "gece"];
+    const t = valid.includes(theme) ? theme : "komuta";
+    document.documentElement.dataset.theme = t;
+    $$(".theme-card").forEach((c) => c.classList.toggle("active", c.dataset.themePick === t));
+  }
+
+  $$(".theme-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      const t = card.dataset.themePick;
+      applyTheme(t);
+      if (api()) await api().update_settings({ theme: t });
+    });
+  });
+
+  // ── Keyboard Shortcuts ──────────────────────────────────────────────────
+  document.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || document.querySelector("dialog[open]")) return;
+    if (e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      $("#btn-refresh").click();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      $("#btn-hero-connect").click();
+    } else if (e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      const next = document.documentElement.dataset.mode === "simple" ? "advanced" : "simple";
+      applyUiMode(next);
+      if (api()) api().update_settings({ ui_mode: next });
+    } else if (["1", "2", "3", "4", "5", "6"].includes(e.key)) {
+      const order = ["dashboard", "modems", "dns", "accounts", "settings", "logs"];
+      switchView(order[parseInt(e.key, 10) - 1]);
+    }
+  });
+
+  // ── Quota Rings & Bandwidth ─────────────────────────────────────────────
   function renderRing(prefix, pkg, defaultTitle) {
     const fg = $(`#${prefix}-ring-fg`);
     const pctBadge = $(`#${prefix}-pkg-pct`);
@@ -138,45 +172,41 @@
       $(`#${prefix}-rem-gb`).textContent = "—";
       $(`#${prefix}-total-gb`).textContent = "—";
       $(`#${prefix}-used-gb`).textContent = "—";
-      $(`#${prefix}-daily-gb`).textContent = "—";
-      if (prefix === "primary") $(`#${prefix}-rem-time`).textContent = "—";
+      if (prefix === "primary") {
+        $(`#${prefix}-daily-gb`).textContent = "—";
+        $(`#${prefix}-rem-time`).textContent = "—";
+      }
       fg.style.strokeDashoffset = RING_CIRCUMFERENCE;
       return;
     }
 
     const pct = Math.max(0, Math.min(100, pkg.percent_remaining));
-    const offset = RING_CIRCUMFERENCE * (1 - pct / 100);
-    fg.style.strokeDashoffset = offset.toFixed(2);
-
-    // Semantic threshold color
-    fg.classList.remove("amber", "crimson");
-    pctBadge.classList.remove("emerald", "cyan", "amber", "crimson");
+    fg.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+    fg.classList.remove("brass", "crimson");
+    pctBadge.classList.remove("olive", "steel", "brass", "crimson");
     if (pct <= 15) {
       fg.classList.add("crimson");
       pctBadge.classList.add("crimson");
     } else if (pct <= 35) {
-      fg.classList.add("amber");
-      pctBadge.classList.add("amber");
+      fg.classList.add("brass");
+      pctBadge.classList.add("brass");
     } else {
-      pctBadge.classList.add(prefix === "social" ? "cyan" : "emerald");
+      pctBadge.classList.add(prefix === "social" ? "steel" : "olive");
     }
 
-    const titleMap = { total: "Genel Kota", "social media": "Sosyal Medya Kotası" };
-    const cleanTitle = titleMap[(pkg.package_type || "").toLowerCase()] || pkg.package_type || defaultTitle;
-    $(`#${prefix}-pkg-title`).textContent = cleanTitle;
-    $(`#${prefix}-pkg-dates`).textContent =
-      pkg.start_date && pkg.end_date ? `${pkg.start_date} – ${pkg.end_date}` : "Aktif dönem";
+    const titleMap = { total: "GENEL KOTA", toplam: "GENEL KOTA", "social media": "SOSYAL MEDYA KOTASI", "sosyal medya": "SOSYAL MEDYA KOTASI" };
+    $(`#${prefix}-pkg-title`).textContent = titleMap[(pkg.package_type || "").toLowerCase()] || pkg.package_type || defaultTitle;
+    $(`#${prefix}-pkg-dates`).textContent = pkg.start_date && pkg.end_date ? `${pkg.start_date} – ${pkg.end_date}` : "Aktif dönem";
     pctBadge.textContent = `${pct.toFixed(1)}%`;
     $(`#${prefix}-rem-gb`).textContent = fmtRingGB(pkg.remaining_mb);
     $(`#${prefix}-total-gb`).textContent = fmtGB(pkg.total_mb);
     $(`#${prefix}-used-gb`).textContent = fmtGB(pkg.used_mb);
-    $(`#${prefix}-daily-gb`).textContent = pkg.daily_budget_mb ? `${fmtGB(pkg.daily_budget_mb)}/gün` : "—";
     if (prefix === "primary") {
+      $(`#${prefix}-daily-gb`).textContent = pkg.daily_budget_mb ? `${fmtGB(pkg.daily_budget_mb)}/gün` : "—";
       $(`#${prefix}-rem-time`).textContent = pkg.remaining_time || "—";
     }
   }
 
-  // ── Render Sparkline ────────────────────────────────────────────────────
   function renderBandwidth(bw) {
     if (!bw) return;
     $("#bw-rx").textContent = fmtSpeed(bw.rx_kbps);
@@ -188,41 +218,330 @@
     const W = 320, H = 68, padTop = 8, padBot = 4;
     const maxVal = Math.max(50, ...pts);
     const step = W / (pts.length - 1);
-
-    const coords = pts.map((v, i) => {
-      const x = (i * step).toFixed(1);
-      const y = (H - padBot - (v / maxVal) * (H - padTop - padBot)).toFixed(1);
-      return [x, y];
-    });
+    const coords = pts.map((v, i) => [
+      (i * step).toFixed(1),
+      (H - padBot - (v / maxVal) * (H - padTop - padBot)).toFixed(1),
+    ]);
     const lineD = "M " + coords.map(([x, y]) => `${x},${y}`).join(" L ");
-    const areaD = `${lineD} L ${W},${H} L 0,${H} Z`;
     $("#spark-line").setAttribute("d", lineD);
-    $("#spark-area").setAttribute("d", areaD);
+    $("#spark-area").setAttribute("d", `${lineD} L ${W},${H} L 0,${H} Z`);
   }
 
-  // ── Render Accounts ─────────────────────────────────────────────────────
+  // ── Subtle Portal Hints Renderer ────────────────────────────────────────
+  function renderHints(hints) {
+    const boxes = [
+      [$("#portal-hints-box"), $("#portal-hints-list")],
+      [$("#simple-hints-box"), $("#simple-hints-list")],
+    ];
+    for (const [box, list] of boxes) {
+      if (!hints || hints.length === 0) {
+        box.classList.add("hidden");
+        box.open = false;
+      } else {
+        box.classList.remove("hidden");
+        list.innerHTML = hints.map((h) => `<li>${escapeHtml(h)}</li>`).join("");
+      }
+    }
+  }
+
+  // ── MODEM RADAR & LIST ──────────────────────────────────────────────────
+  async function triggerModemScan(active = true) {
+    if (!api()) return;
+    const btn = $("#btn-scan-modems");
+    btn.disabled = true;
+    btn.textContent = "Taranıyor…";
+    try {
+      const res = await api().scan_modems(active);
+      if (res && res.ok) {
+        cachedModems = res.aps || [];
+        $("#nav-modem-count").textContent = String(res.gsb_count || 0);
+        if (!selectedBssid && res.best_gsb) selectedBssid = res.best_gsb.bssid;
+        renderModems();
+      } else {
+        showToast((res && res.error) || "Wi-Fi taraması yapılamadı.", "warn");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Aktif Tara";
+    }
+  }
+
+  function filteredModems() {
+    if (modemFilter === "gsb") return cachedModems.filter((a) => a.is_gsb);
+    if (modemFilter === "5g") return cachedModems.filter((a) => a.is_5ghz);
+    return cachedModems;
+  }
+
+  function renderModems() {
+    const list = filteredModems();
+    $("#radar-count-tag").textContent = `${list.length} AP`;
+
+    const bestGsb = cachedModems.find((a) => a.recommended);
+    const btnBest = $("#btn-connect-best-modem");
+    if (bestGsb) {
+      $("#modem-best-banner").textContent = `Önerilen: ${bestGsb.ssid} (${bestGsb.band}, %${bestGsb.signal}, Skor ${bestGsb.score})`;
+      btnBest.classList.remove("hidden");
+      btnBest.onclick = () => connectToModem(bestGsb.ssid, bestGsb.bssid);
+    } else {
+      $("#modem-best-banner").textContent = "Yakında GSB modemi tespit edilmedi.";
+      btnBest.classList.add("hidden");
+    }
+
+    // Draw SVG Radar Nodes
+    const nodesG = $("#radar-nodes");
+    nodesG.innerHTML = list
+      .map((ap) => {
+        const cx = (ap.radar_x * 96).toFixed(1);
+        const cy = (ap.radar_y * 96).toFixed(1);
+        let fill = "var(--accent-steel)";
+        if (ap.recommended) fill = "var(--accent-brass)";
+        else if (ap.is_5ghz) fill = "var(--accent-olive)";
+        const isSel = ap.bssid === selectedBssid;
+        return `
+          <g class="radar-node ${isSel ? "selected" : ""}" data-radar-bssid="${escapeHtml(ap.bssid)}">
+            ${ap.is_current ? `<circle cx="${cx}" cy="${cy}" r="11" fill="none" stroke="var(--accent-olive)" stroke-width="1.5" stroke-dasharray="2 2"/>` : ""}
+            ${isSel ? `<circle class="halo" cx="${cx}" cy="${cy}" r="10"/>` : ""}
+            <circle class="blip" cx="${cx}" cy="${cy}" r="${ap.recommended ? 7 : 5.5}" fill="${fill}" stroke="var(--bg-canvas)"/>
+            <title>${escapeHtml(ap.ssid)} • ${escapeHtml(ap.bssid)} • ${escapeHtml(ap.band)} • %${ap.signal}</title>
+          </g>
+        `;
+      })
+      .join("");
+
+    nodesG.querySelectorAll("[data-radar-bssid]").forEach((g) => {
+      g.addEventListener("click", () => {
+        selectedBssid = g.dataset.radarBssid;
+        renderModems();
+      });
+    });
+
+    // Render Selected Modem Inspector
+    const selAp = list.find((a) => a.bssid === selectedBssid) || list[0];
+    const box = $("#selected-ap-box");
+    if (selAp) {
+      selectedBssid = selAp.bssid;
+      const staTxt = selAp.connected_stations != null ? `${selAp.connected_stations} cihaz` : "Bilinmiyor";
+      const utilTxt = selAp.channel_util_pct != null ? `%${selAp.channel_util_pct}` : "—";
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>${escapeHtml(selAp.ssid)}</strong>
+          <span class="score-pill">Skor ${selAp.score}</span>
+        </div>
+        <div class="mono" style="font-size:11px; color:var(--text-2)">${escapeHtml(selAp.bssid)} • ${escapeHtml(selAp.band)} • Kanal ${selAp.channel || "?"}</div>
+        <div style="font-size:11.5px; color:var(--text-2)">Sinyal: <strong>%${selAp.signal}</strong> • Bağlı: <strong>${staTxt}</strong> • Yoğunluk: <strong>${utilTxt}</strong></div>
+        <button type="button" class="primary-btn sm" id="btn-radar-connect" style="margin-top:3px">Bu Modeme Bağlan</button>
+      `;
+      $("#btn-radar-connect").addEventListener("click", () => connectToModem(selAp.ssid, selAp.bssid));
+    } else {
+      box.innerHTML = `<span class="muted">Bu filtrede erişim noktası bulunamadı.</span>`;
+    }
+
+    // Render Structured List
+    const listEl = $("#modem-list");
+    if (!list.length) {
+      listEl.innerHTML = `<div class="empty-box">Bu filtrede modem bulunamadı. 'Tümü' sekmesini deneyebilir veya yeniden tarayabilirsiniz.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((ap) => {
+        const cls = [
+          "modem-row",
+          ap.recommended ? "recommended" : "",
+          ap.is_current ? "current" : "",
+          ap.bssid === selectedBssid ? "selected" : "",
+        ].join(" ");
+        const sta = ap.connected_stations != null ? `Cihaz: ${ap.connected_stations}` : "";
+        const util = ap.channel_util_pct != null ? `Yoğunluk: %${ap.channel_util_pct}` : "";
+        return `
+          <div class="${cls}" data-list-bssid="${escapeHtml(ap.bssid)}">
+            <div>
+              <div class="modem-title-line">
+                <span class="modem-ssid">${escapeHtml(ap.ssid)}</span>
+                <span class="mini-tag ${ap.is_5ghz ? "on" : ""}">${escapeHtml(ap.band || "Wi-Fi")}</span>
+                ${ap.recommended ? '<span class="badge brass">ÖNERİLEN</span>' : ""}
+                ${ap.is_current ? '<span class="badge olive">BAĞLI</span>' : ""}
+              </div>
+              <div class="modem-metrics">
+                <span class="mono">${escapeHtml(ap.bssid)}</span>
+                <span class="mono">Sinyal %${ap.signal}</span>
+                <span>Ch ${ap.channel || "?"} (${escapeHtml(ap.radio_type || "")})</span>
+                ${sta ? `<span>${sta}</span>` : ""}
+                ${util ? `<span>${util}</span>` : ""}
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="score-pill">${ap.score}</span>
+              <button type="button" class="secondary-btn sm" data-conn-bssid="${escapeHtml(ap.bssid)}" data-conn-ssid="${escapeHtml(ap.ssid)}">
+                ${ap.is_current ? "Yenile" : "Seç"}
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-list-bssid]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        selectedBssid = row.dataset.listBssid;
+        renderModems();
+      });
+    });
+
+    listEl.querySelectorAll("[data-conn-bssid]").forEach((btn) => {
+      btn.addEventListener("click", () => connectToModem(btn.dataset.connSsid, btn.dataset.connBssid));
+    });
+  }
+
+  async function connectToModem(ssid, bssid) {
+    if (!api()) return;
+    showToast(`${ssid} (${bssid}) modemine bağlanılıyor…`, "info");
+    const res = await api().connect_modem(ssid, bssid, true);
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
+    triggerModemScan(false);
+  }
+
+  $("#btn-scan-modems").addEventListener("click", () => triggerModemScan(true));
+  $$("#modem-filter-group .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      modemFilter = b.dataset.mfilter;
+      $$("#modem-filter-group .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+      renderModems();
+    });
+  });
+
+  // ── DNS & PING VIEW ─────────────────────────────────────────────────────
+  function renderDnsView(dns) {
+    if (!dns) return;
+    $("#dns-iface").textContent = dns.interface || "Wi-Fi";
+    const modeMap = { dhcp: "Otomatik (DHCP)", static: "Statik (Özel)", unknown: "Bilinmiyor" };
+    $("#dns-mode").textContent = modeMap[dns.mode] || dns.mode;
+    $("#dns-servers").textContent = dns.servers && dns.servers.length ? dns.servers.join(", ") : "DHCP Varsayılanı";
+
+    const grid = $("#dns-presets-grid");
+    const presets = dns.presets || [];
+    grid.innerHTML = presets
+      .map((p) => {
+        const isActive = dns.preset_id === p.id;
+        const bm = dnsBenchmarkMap[p.id];
+        const msTxt = bm ? (bm.reachable ? `${bm.latency_ms} ms` : "Yanıt yok") : p.tag;
+        return `
+          <article class="dns-preset-card ${isActive ? "active" : ""}">
+            <div class="dns-preset-head">
+              <strong>${escapeHtml(p.name)}</strong>
+              <span class="mini-tag ${isActive ? "on" : ""}">${escapeHtml(msTxt)}</span>
+            </div>
+            <div class="dns-ip-line">${p.primary ? `${p.primary} / ${p.secondary}` : "Yurt / Modem Otomatik DNS"}</div>
+            <div class="dns-desc">${escapeHtml(p.desc)}</div>
+            <div class="dns-foot">
+              <span class="muted">${isActive ? "Şu an aktif" : ""}</span>
+              <button type="button" class="${isActive ? "secondary-btn" : "primary-btn"} sm" data-dns-preset="${p.id}">
+                ${isActive ? "Tekrar Uygula" : "Uygula"}
+              </button>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll("[data-dns-preset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const res = await api().apply_dns_preset(btn.dataset.dnsPreset);
+        if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
+        if (res && res.dns) renderDnsView(res.dns);
+      });
+    });
+  }
+
+  $("#btn-benchmark-dns").addEventListener("click", async () => {
+    if (!api()) return;
+    const btn = $("#btn-benchmark-dns");
+    btn.disabled = true;
+    btn.textContent = "Ölçülüyor…";
+    try {
+      const res = await api().benchmark_dns();
+      dnsBenchmarkMap = {};
+      (res.results || []).forEach((r) => { dnsBenchmarkMap[r.id] = r; });
+      $("#dns-gsb-ip").textContent = res.system_gsb_ip || "Çözümlenemedi";
+      if (currentState?.dns) renderDnsView(currentState.dns);
+      if (res.fastest) {
+        showToast(`En hızlı DNS: ${res.fastest.name} (${res.fastest.latency_ms} ms)`, "success");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "DNS Hız Testi Yap";
+    }
+  });
+
+  $("#btn-flush-dns").addEventListener("click", async () => {
+    if (!api()) return;
+    const res = await api().flush_dns();
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "error");
+  });
+
+  $("#custom-dns-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!api()) return;
+    const p1 = $("#custom-dns-1").value.trim();
+    const p2 = $("#custom-dns-2").value.trim();
+    const res = await api().apply_custom_dns(p1, p2);
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
+    if (res && res.dns) renderDnsView(res.dns);
+  });
+
+  $("#btn-run-ping").addEventListener("click", async () => {
+    if (!api()) return;
+    const btn = $("#btn-run-ping");
+    btn.disabled = true;
+    btn.textContent = "Ölçülüyor…";
+    try {
+      const res = await api().run_ping_suite();
+      $("#ping-results").innerHTML = (res.results || [])
+        .map((r) => `
+          <div class="ping-tile">
+            <span>${escapeHtml(r.name)}</span>
+            <strong class="mono" style="color:${r.ok ? "var(--accent-olive)" : "var(--accent-crimson)"}">
+              ${r.ok ? `${r.ms} ms` : "Erişilemedi"}
+            </strong>
+          </div>
+        `)
+        .join("");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Test Et";
+    }
+  });
+
+  // ── ACCOUNTS ────────────────────────────────────────────────────────────
   function renderAccounts(accounts) {
     $("#nav-account-count").textContent = String(accounts.length);
     const active = accounts.find((a) => a.is_active);
     $("#topbar-account-name").textContent = active ? `${active.label} (${active.tc_masked})` : "Hesap eklenmedi";
 
+    // Sync Simple Mode account selector
+    const sel = $("#simple-account-select");
+    if (sel) {
+      if (!accounts.length) {
+        sel.innerHTML = `<option value="">Hesap yok</option>`;
+      } else {
+        sel.innerHTML = accounts
+          .map((a) => `<option value="${a.id}" ${a.is_active ? "selected" : ""}>${escapeHtml(a.label)} (${escapeHtml(a.tc_masked)})</option>`)
+          .join("");
+      }
+    }
+
     const grid = $("#accounts-grid");
     if (!accounts.length) {
-      grid.innerHTML = `
-        <div class="card" style="grid-column:1/-1; text-align:center; padding:34px;">
-          <h3>Henüz GSB Hesabı Eklenmedi</h3>
-          <p class="card-sub">Tek tıkla bağlanmak ve Auto-Pilot'u kullanmak için bir hesap ekleyin veya eski config.ini dosyalarınızı içe aktarın.</p>
-        </div>`;
+      grid.innerHTML = `<div class="panel" style="grid-column:1/-1; text-align:center; padding:30px;"><h3>Henüz GSB Hesabı Eklenmedi</h3><p class="muted">Yeni hesap ekleyin veya eski config.ini dosyalarınızı içe aktarın.</p></div>`;
       return;
     }
 
     grid.innerHTML = accounts
       .map((acc) => {
-        const hasQuota = acc.last_remaining_mb !== null && acc.last_total_mb;
-        const pct = hasQuota ? Math.max(0, Math.min(100, (acc.last_remaining_mb / acc.last_total_mb) * 100)) : 0;
-        const quotaLine = hasQuota
-          ? `${fmtGB(acc.last_remaining_mb)} / ${fmtGB(acc.last_total_mb)} (${pct.toFixed(0)}%)`
-          : "Kota henüz senkronize edilmedi";
+        const hasQ = acc.last_remaining_mb !== null && acc.last_total_mb;
+        const pct = hasQ ? Math.max(0, Math.min(100, (acc.last_remaining_mb / acc.last_total_mb) * 100)) : 0;
+        const quotaLine = hasQ ? `${fmtGB(acc.last_remaining_mb)} / ${fmtGB(acc.last_total_mb)} (${pct.toFixed(0)}%)` : "Kota henüz eşleştirilmedi";
         return `
           <article class="account-card ${acc.is_active ? "active" : ""}">
             <div class="acc-head">
@@ -230,19 +549,19 @@
                 <div class="acc-name">${escapeHtml(acc.label)}</div>
                 <div class="acc-tc">${escapeHtml(acc.tc_masked)}</div>
               </div>
-              ${acc.is_active ? '<span class="badge emerald">Aktif</span>' : ""}
+              ${acc.is_active ? '<span class="badge olive">AKTİF</span>' : ""}
             </div>
-            ${acc.last_owner_name ? `<div class="acc-owner">👤 ${escapeHtml(acc.last_owner_name)}</div>` : ""}
+            ${acc.last_owner_name ? `<div class="acc-owner">${escapeHtml(acc.last_owner_name)}</div>` : ""}
             <div>
-              <div class="card-sub mono" style="margin-bottom:6px">${quotaLine}</div>
-              <div class="acc-quota-bar"><div class="acc-quota-fill" style="width:${pct.toFixed(1)}%"></div></div>
+              <div class="card-sub mono" style="margin-bottom:5px">${quotaLine}</div>
+              <div class="meter-track"><div class="meter-fill" style="width:${pct.toFixed(1)}%"></div></div>
             </div>
             <div class="acc-actions">
               <button type="button" class="primary-btn sm" data-switch-acc="${acc.id}" style="flex:1">
-                ${acc.is_active ? "Bu Hesapla Bağlan" : "Geçiş Yap & Bağlan"}
+                ${acc.is_active ? "Bağlan" : "Geçiş Yap & Bağlan"}
               </button>
               <button type="button" class="secondary-btn sm" data-edit-acc="${acc.id}" data-label="${escapeHtml(acc.label)}">Düzenle</button>
-              <button type="button" class="danger-ghost-btn sm" data-del-acc="${acc.id}" title="Hesabı sil">Sil</button>
+              <button type="button" class="danger-ghost-btn sm" data-del-acc="${acc.id}">Sil</button>
             </div>
           </article>
         `;
@@ -251,153 +570,185 @@
 
     grid.querySelectorAll("[data-switch-acc]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const id = btn.dataset.switchAcc;
         showToast("Hesap geçişi ve bağlantı başlatılıyor…", "info");
-        const res = await api().switch_account(id, true);
+        const res = await api().switch_account(btn.dataset.switchAcc, true);
         if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
       });
     });
-
     grid.querySelectorAll("[data-edit-acc]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        openAccountModal({ id: btn.dataset.editAcc, label: btn.dataset.label });
-      });
+      btn.addEventListener("click", () => openAccountModal({ id: btn.dataset.editAcc, label: btn.dataset.label }));
     });
-
     grid.querySelectorAll("[data-del-acc]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const res = await api().delete_account(btn.dataset.delAcc);
-        if (res && res.ok) showToast("Hesap şifreli kasadan silindi.", "info");
+        if (res && res.ok) showToast("Hesap kasadan silindi.", "info");
       });
     });
   }
 
-  // ── Main State Renderer ─────────────────────────────────────────────────
+  // ── MAIN STATE RENDERER ─────────────────────────────────────────────────
   function renderState(st) {
     if (!st) return;
     currentState = st;
-
     const settings = st.settings || {};
-    applyTheme(settings.theme || "dark");
 
-    // Legacy import banner
+    applyTheme(settings.theme || "komuta");
+    applyUiMode(settings.ui_mode || "advanced");
+
+    // Legacy banner
     const legacy = st.legacy_configs || [];
     const banner = $("#legacy-import-banner");
     if (legacy.length > 0 && (!st.accounts || st.accounts.length === 0)) {
       banner.classList.remove("hidden");
-      $("#legacy-import-desc").textContent = `${legacy.length} adet eski config.ini (${legacy.map((x) => x.tc_masked).join(", ")}) bulundu. Tek tıkla şifreli kasaya aktarabilirsiniz.`;
+      $("#legacy-import-desc").textContent = `${legacy.length} adet eski config.ini (${legacy.map((x) => x.tc_masked).join(", ")}) bulundu.`;
     } else {
       banner.classList.add("hidden");
     }
 
-    // Sidebar Auto-Pilot
+    // Auto-Pilot sync
     const apOn = Boolean(settings.auto_pilot);
     $("#quick-autopilot-toggle").checked = apOn;
+    $("#simple-autopilot-toggle").checked = apOn;
     $("#sidebar-autopilot").classList.toggle("off", !apOn);
     $("#sidebar-autopilot-text").textContent = apOn ? "7/24 İzliyor" : "Duraklatıldı";
 
-    // Policy quick bar + settings radio sync
+    // Policy sync across Simple, Toolbar & Settings
     const pol = settings.other_device_policy || "ask";
-    $$(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.policy === pol));
+    $$("[data-policy]").forEach((b) => b.classList.toggle("active", b.dataset.policy === pol));
     const radio = document.querySelector(`input[name="policy"][value="${pol}"]`);
     if (radio) radio.checked = true;
 
-    // Settings switches & fields
-    $$("[data-setting]").forEach((el) => {
-      el.checked = Boolean(settings[el.dataset.setting]);
-    });
+    // Settings controls sync
+    $$("[data-setting]").forEach((el) => { el.checked = Boolean(settings[el.dataset.setting]); });
     $$("[data-setting-num]").forEach((el) => {
       if (document.activeElement !== el) el.value = settings[el.dataset.settingNum] ?? "";
+    });
+    $$("[data-setting-float]").forEach((el) => {
+      if (document.activeElement !== el) el.value = settings[el.dataset.settingFloat] ?? "";
     });
     $$("[data-setting-text]").forEach((el) => {
       if (document.activeElement !== el) el.value = settings[el.dataset.settingText] ?? "";
     });
 
-    // Hero status card
-    const hero = $("#hero-card");
-    const pill = $("#global-status-pill");
-    const btnConn = $("#btn-hero-connect");
-    const btnDisc = $("#btn-hero-disconnect");
-    const spinner = $("#hero-spinner");
-    const icon = $("#hero-btn-icon");
-    const label = $("#hero-btn-label");
+    // Auto-logout timer state
+    autoLogoutAt = st.auto_logout_at || null;
+    $("#btn-cancel-timer").classList.toggle("hidden", !autoLogoutAt);
 
-    hero.classList.remove("state-warn", "state-offline", "state-connecting");
-    pill.classList.remove("connected", "warn", "offline");
-
+    // Status & Hero (Advanced + Simple)
     const overall = st.overall_status;
     const portal = st.portal || {};
     const inet = st.internet || {};
-
     isAuthenticated = Boolean(portal.authenticated);
     sessionTimerBase = portal.live_session_seconds || 0;
     sessionTimerSyncedAt = Date.now();
 
+    const hero = $("#hero-card");
+    const sHero = $("#simple-hero");
+    const pill = $("#global-status-pill");
+    hero.classList.remove("state-warn", "state-offline", "state-connecting");
+    sHero.classList.remove("state-warn", "state-offline", "state-connecting");
+    pill.classList.remove("connected", "warn", "offline");
+
+    let title = "", sub = "", btnText = "Tek Tıkla Bağlan", showDisc = false;
     if (st.busy) {
       hero.classList.add("state-connecting");
+      sHero.classList.add("state-connecting");
       pill.textContent = "İşlem sürüyor…";
       pill.classList.add("warn");
-      $("#hero-title").textContent = st.busy_message || "Bağlanılıyor…";
-      $("#hero-sub").textContent = "GSB Wi-Fi portalı ile haberleşiliyor";
-      btnConn.disabled = true;
-      spinner.classList.remove("hidden");
-      icon.classList.add("hidden");
-      label.textContent = "Bağlanılıyor…";
+      title = st.busy_message || "Bağlanılıyor…";
+      sub = "GSB Wi-Fi portalı ile haberleşiliyor";
+      btnText = "Bağlanılıyor…";
+    } else if (overall === "connected") {
+      pill.textContent = "GSB Wi-Fi Bağlı";
+      pill.classList.add("connected");
+      title = "GSB Wi-Fi Oturumu Aktif";
+      sub = "İnternet doğrulandı • Canlı kota izleniyor";
+      btnText = "Yeniden Doğrula";
+      showDisc = true;
+    } else if (overall === "authenticated_limited") {
+      hero.classList.add("state-warn");
+      sHero.classList.add("state-warn");
+      pill.textContent = "Oturum Açık / Yavaş";
+      pill.classList.add("warn");
+      title = "Oturum Açık, İnternet Yanıtı Gecikiyor";
+      sub = "DNS veya modem yoğunluğu yaşanıyor olabilir";
+      btnText = "Yeniden Bağlan";
+      showDisc = true;
+    } else if (overall === "portal_login_needed") {
+      hero.classList.add("state-warn");
+      sHero.classList.add("state-warn");
+      pill.textContent = "Giriş Gerekli";
+      pill.classList.add("warn");
+      title = "GSB Portalı Giriş Bekliyor";
+      sub = "Tek tıkla oturum açarak internete bağlanabilirsiniz";
+    } else if (overall === "online_non_gsb") {
+      pill.textContent = "İnternet Aktif";
+      pill.classList.add("connected");
+      title = "İnternet Bağlantısı Aktif";
+      sub = "GSB portalı şu an bu ağ üzerinden erişilebilir değil";
+      btnText = "GSB Girişi Dene";
     } else {
-      btnConn.disabled = false;
-      spinner.classList.add("hidden");
-      icon.classList.remove("hidden");
-
-      if (overall === "connected") {
-        pill.textContent = "GSB Wi-Fi Bağlı";
-        pill.classList.add("connected");
-        $("#hero-title").textContent = "GSB Wi-Fi Oturumu Aktif";
-        $("#hero-sub").textContent = "İnternet erişimi doğrulandı • Canlı kota izleniyor";
-        label.textContent = "Yeniden Doğrula";
-        btnDisc.classList.remove("hidden");
-      } else if (overall === "authenticated_limited") {
-        hero.classList.add("state-warn");
-        pill.textContent = "Portal Aktif / Ağ Kısıtlı";
-        pill.classList.add("warn");
-        $("#hero-title").textContent = "Oturum Açık, İnternet Testi Yanıt Vermedi";
-        $("#hero-sub").textContent = "DNS veya geçici ağ yoğunluğu olabilir";
-        label.textContent = "Yeniden Bağlan";
-        btnDisc.classList.remove("hidden");
-      } else if (overall === "portal_login_needed") {
-        hero.classList.add("state-warn");
-        pill.textContent = "Giriş Gerekli";
-        pill.classList.add("warn");
-        $("#hero-title").textContent = "GSB Portalı Giriş Bekliyor";
-        $("#hero-sub").textContent = "Tek tıkla oturum açarak internete bağlanabilirsiniz";
-        label.textContent = "Tek Tıkla Bağlan";
-        btnDisc.classList.add("hidden");
-      } else if (overall === "online_non_gsb") {
-        pill.textContent = "İnternet Aktif";
-        pill.classList.add("connected");
-        $("#hero-title").textContent = "İnternet Bağlantısı Aktif";
-        $("#hero-sub").textContent = portal.error || "GSB portalı şu an farklı ağ üzerinden erişilmiyor";
-        label.textContent = "GSB Girişi Dene";
-        btnDisc.classList.add("hidden");
-      } else {
-        hero.classList.add("state-offline");
-        pill.textContent = "Çevrimdışı";
-        pill.classList.add("offline");
-        $("#hero-title").textContent = "İnternet Bağlantısı Yok";
-        $("#hero-sub").textContent = portal.error || "GSBWIFI ağına bağlanıp giriş yapabilirsiniz";
-        label.textContent = "Tek Tıkla Bağlan";
-        btnDisc.classList.add("hidden");
-      }
+      hero.classList.add("state-offline");
+      sHero.classList.add("state-offline");
+      pill.textContent = "Çevrimdışı";
+      pill.classList.add("offline");
+      title = "İnternet Bağlantısı Yok";
+      sub = "GSBWIFI modemine bağlanıp giriş yapabilirsiniz";
     }
+
+    $("#hero-title").textContent = title;
+    $("#hero-sub").textContent = sub;
+    $("#simple-title").textContent = title;
+    $("#simple-sub").textContent = sub;
+    $("#hero-btn-label").textContent = btnText;
+    $("#simple-btn-label").textContent = btnText;
+
+    $("#btn-hero-connect").disabled = Boolean(st.busy);
+    $("#btn-simple-connect").disabled = Boolean(st.busy);
+    $("#hero-spinner").classList.toggle("hidden", !st.busy);
+    $("#simple-spinner").classList.toggle("hidden", !st.busy);
+    $("#hero-btn-icon").classList.toggle("hidden", Boolean(st.busy));
+    $("#btn-hero-disconnect").classList.toggle("hidden", !showDisc || Boolean(st.busy));
+    $("#btn-simple-disconnect").classList.toggle("hidden", !showDisc || Boolean(st.busy));
+
+    renderHints(st.portal_hints || []);
 
     $("#meta-owner").textContent = portal.owner_name || "—";
     $("#meta-session-time").textContent = isAuthenticated ? fmtDuration(sessionTimerBase) : "—";
     $("#meta-login-time").textContent = portal.login_time || "—";
-    $("#meta-latency").textContent = inet.latency_ms != null ? `${inet.latency_ms} ms` : "—";
+    updateLatencyOrTimerLabel(inet.latency_ms);
 
-    // Quotas
-    renderRing("primary", portal.primary, "Genel Kota");
-    renderRing("social", portal.social, "Sosyal Medya Kotası");
+    // Quotas (Advanced + Simple)
+    renderRing("primary", portal.primary, "GENEL KOTA");
+    renderRing("social", portal.social, "SOSYAL MEDYA KOTASI");
     $("#quota-last-sync").textContent = portal.authenticated ? fmtTimeAgo(portal.fetched_at) : "—";
+
+    const insights = st.quota_insights || {};
+    $("#quota-today-used").textContent = insights.today_used_mb != null ? fmtGB(insights.today_used_mb) : "—";
+    const lowBox = $("#low-quota-note");
+    if (insights.low_warning && portal.primary) {
+      lowBox.classList.remove("hidden");
+      lowBox.textContent = `Düşük kota uyarısı: Kalan kotanız ${insights.low_threshold_gb} GB eşiğinin altında.`;
+    } else {
+      lowBox.classList.add("hidden");
+    }
+
+    // Simple quota bar
+    if (portal.primary) {
+      const p = portal.primary;
+      $("#simple-quota-text").textContent = `${fmtGB(p.remaining_mb)} / ${fmtGB(p.total_mb)} (${p.percent_remaining.toFixed(0)}%)`;
+      const bar = $("#simple-quota-bar");
+      bar.style.width = `${Math.max(0, Math.min(100, p.percent_remaining)).toFixed(1)}%`;
+      bar.classList.toggle("low", p.percent_remaining <= 15);
+      bar.classList.toggle("warn", p.percent_remaining > 15 && p.percent_remaining <= 35);
+      $("#simple-quota-days").textContent = `Kalan süre: ${p.remaining_time || "—"}`;
+      $("#simple-quota-daily").textContent = p.daily_budget_mb ? `Günlük: ~${fmtGB(p.daily_budget_mb)}` : "Günlük: —";
+    } else {
+      $("#simple-quota-text").textContent = "Bağlanınca görünür";
+      $("#simple-quota-bar").style.width = "0%";
+      $("#simple-quota-days").textContent = "Kalan süre: —";
+      $("#simple-quota-daily").textContent = "Günlük: —";
+    }
 
     // Wi-Fi card
     const wifi = st.wifi || {};
@@ -406,43 +757,46 @@
       $("#wifi-details").textContent = `Sinyal %${wifi.signal || 0} • ${wifi.band || "Wi-Fi"} • ${Math.round(wifi.rx_mbps || 0)} Mbps`;
     } else {
       $("#wifi-ssid").textContent = "Wi-Fi Bağlı Değil";
-      $("#wifi-details").textContent = "Bağlanmak için GSBWIFI'a Geç butonunu kullanın";
+      $("#wifi-details").textContent = "Modem Seç üzerinden erişim noktasına bağlanabilirsiniz";
     }
 
-    // WARP card
+    // WARP card + Simple WARP
     const warp = st.warp || {};
-    const warpBadge = $("#warp-badge");
-    const warpBtn = $("#btn-toggle-warp");
-    const warpIcon = $("#warp-icon-box");
-    warpBadge.textContent = warp.label || "Kapalı";
-    warpBadge.classList.toggle("on", Boolean(warp.connected));
-    warpIcon.classList.toggle("active", Boolean(warp.connected));
-    if (!warp.installed) {
-      warpBtn.textContent = "Kurulu Değil";
-      warpBtn.disabled = true;
-    } else {
-      warpBtn.disabled = false;
-      warpBtn.textContent = warp.connected ? "Kapat" : "Aç";
+    $("#warp-badge").textContent = warp.label || "Kapalı";
+    $("#warp-badge").classList.toggle("on", Boolean(warp.connected));
+    $("#warp-icon-box").classList.toggle("active", Boolean(warp.connected));
+    $("#simple-warp-status").textContent = warp.label || "Kapalı";
+    for (const btn of [$("#btn-toggle-warp"), $("#btn-simple-warp")]) {
+      btn.disabled = !warp.installed;
+      btn.textContent = !warp.installed ? "Kurulu Değil" : warp.connected ? "Kapat" : "Aç";
     }
 
-    // Bandwidth & Accounts
     renderBandwidth(st.bandwidth);
     renderAccounts(st.accounts || []);
-
-    // Pending kick modal
-    if (st.pending_kick) {
-      openKickModal(st.pending_kick);
-    }
+    if (st.dns) renderDnsView(st.dns);
+    if (st.pending_kick) openKickModal(st.pending_kick);
   }
 
-  // Live 1-second session uptime ticker
+  function updateLatencyOrTimerLabel(latencyMs) {
+    const parts = [];
+    parts.push(latencyMs != null ? `${latencyMs} ms` : "—");
+    if (autoLogoutAt) {
+      const rem = Math.max(0, Math.floor(autoLogoutAt - Date.now() / 1000));
+      parts.push(`⏱ ${fmtDuration(rem)}`);
+    }
+    $("#meta-latency").textContent = parts.join(" • ");
+  }
+
   setInterval(() => {
     if (isAuthenticated && currentState && !currentState.busy) {
       const elapsed = Math.floor((Date.now() - sessionTimerSyncedAt) / 1000);
       $("#meta-session-time").textContent = fmtDuration(sessionTimerBase + elapsed);
-      if (currentState.portal && currentState.portal.fetched_at) {
+      if (currentState.portal?.fetched_at) {
         $("#quota-last-sync").textContent = fmtTimeAgo(currentState.portal.fetched_at);
       }
+    }
+    if (autoLogoutAt && currentState) {
+      updateLatencyOrTimerLabel(currentState.internet?.latency_ms);
     }
   }, 1000);
 
@@ -452,32 +806,24 @@
     if (!box) return;
     const row = document.createElement("div");
     row.className = "log-row";
-    row.innerHTML = `
-      <span class="log-ts">${escapeHtml(entry.ts)}</span>
-      <span class="log-lvl ${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span>
-      <span class="log-msg">${escapeHtml(entry.message)}</span>
-    `;
+    row.innerHTML = `<span class="log-ts">${escapeHtml(entry.ts)}</span><span class="log-lvl ${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span><span class="log-msg">${escapeHtml(entry.message)}</span>`;
     box.appendChild(row);
     box.scrollTop = box.scrollHeight;
   }
-
   async function loadLogs() {
     if (!api()) return;
     const logs = await api().get_logs();
-    const box = $("#log-console");
-    box.innerHTML = "";
+    $("#log-console").innerHTML = "";
     (logs || []).forEach(appendLogRow);
   }
 
   // ── Kick Modal ──────────────────────────────────────────────────────────
   const kickDialog = $("#kick-dialog");
   function openKickModal(info) {
-    $("#kick-device-summary").textContent =
-      (info && info.device_summary) || "Hesabınızda başka bir cihazda aktif oturum bulunuyor.";
+    $("#kick-device-summary").textContent = (info && info.device_summary) || "Hesabınızda başka bir cihazda aktif oturum bulunuyor.";
     $("#kick-remember-auto").checked = false;
     if (!kickDialog.open) kickDialog.showModal();
   }
-
   $("#btn-kick-cancel").addEventListener("click", async () => {
     kickDialog.close("cancel");
     if (api()) {
@@ -485,7 +831,6 @@
       if (res && res.message) showToast(res.message, "info");
     }
   });
-
   $("#btn-kick-confirm").addEventListener("click", async () => {
     const remember = $("#kick-remember-auto").checked;
     kickDialog.close("confirm");
@@ -495,7 +840,6 @@
       if (res && res.message) showToast(res.message, res.ok ? "success" : "error");
     }
   });
-
   kickDialog.addEventListener("cancel", async () => {
     if (api()) await api().resolve_kick(false, false);
   });
@@ -503,10 +847,10 @@
   // ── Account Modal ───────────────────────────────────────────────────────
   const accDialog = $("#account-dialog");
   const accForm = $("#account-form");
-
   function openAccountModal(editData = null) {
     accForm.reset();
     $("#acc-pw").type = "password";
+    $("#btn-pw-toggle").textContent = "Göster";
     if (editData) {
       $("#acc-dialog-title").textContent = "Hesabı Düzenle";
       $("#acc-edit-id").value = editData.id;
@@ -521,45 +865,38 @@
       $("#acc-tc").required = true;
       $("#acc-pw").required = true;
       $("#acc-tc").placeholder = "11 haneli TC Kimlik No";
-      $("#acc-pw").placeholder = "e-Devlet / GSB Wi-Fi şifreniz";
+      $("#acc-pw").placeholder = "GSB Wi-Fi şifreniz";
     }
     accDialog.showModal();
   }
-
   $("#btn-add-account").addEventListener("click", () => openAccountModal(null));
+  $("#btn-simple-add-acc").addEventListener("click", () => openAccountModal(null));
   $("#btn-acc-cancel").addEventListener("click", () => accDialog.close());
   $("#btn-pw-toggle").addEventListener("click", () => {
     const inp = $("#acc-pw");
-    inp.type = inp.type === "password" ? "text" : "password";
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $("#btn-pw-toggle").textContent = show ? "Gizle" : "Göster";
   });
-
   accForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!accForm.reportValidity()) return;
     const editId = $("#acc-edit-id").value;
-    const label = $("#acc-label").value.trim();
-    const tc = $("#acc-tc").value.trim();
-    const pw = $("#acc-pw").value.trim();
-
-    let res;
-    if (editId) {
-      res = await api().update_account(editId, label, tc, pw);
-    } else {
-      res = await api().add_account(label, tc, pw, true);
-    }
+    const res = editId
+      ? await api().update_account(editId, $("#acc-label").value.trim(), $("#acc-tc").value.trim(), $("#acc-pw").value.trim())
+      : await api().add_account($("#acc-label").value.trim(), $("#acc-tc").value.trim(), $("#acc-pw").value.trim(), true);
     if (res && res.ok) {
       accDialog.close();
-      showToast(editId ? "Hesap güncellendi." : "Hesap Windows DPAPI kasasına kaydedildi.", "success");
+      showToast(editId ? "Hesap güncellendi." : "Hesap şifreli kasaya kaydedildi.", "success");
     } else {
       showToast((res && res.message) || "Hesap kaydedilemedi.", "error");
     }
   });
 
-  // ── Action Wiring ───────────────────────────────────────────────────────
-  $("#btn-hero-connect").addEventListener("click", async () => {
+  // ── Core Actions ────────────────────────────────────────────────────────
+  async function handleConnect() {
     if (!api()) return;
     if (!currentState?.accounts?.length) {
-      switchView("accounts");
       openAccountModal(null);
       showToast("Önce bir GSB hesabı ekleyin.", "warn");
       return;
@@ -568,12 +905,30 @@
     if (res && res.status !== "needs_kick_confirmation" && res.message) {
       showToast(res.message, res.ok ? "success" : res.status === "other_device_connected" ? "warn" : "error");
     }
-  });
-
-  $("#btn-hero-disconnect").addEventListener("click", async () => {
+  }
+  async function handleDisconnect() {
     if (!api()) return;
     const res = await api().disconnect();
     if (res && res.message) showToast(res.message, res.ok ? "info" : "error");
+  }
+  async function handleWarpToggle() {
+    if (!api()) return;
+    const res = await api().toggle_warp();
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "error");
+  }
+
+  $("#btn-hero-connect").addEventListener("click", handleConnect);
+  $("#btn-simple-connect").addEventListener("click", handleConnect);
+  $("#btn-hero-disconnect").addEventListener("click", handleDisconnect);
+  $("#btn-simple-disconnect").addEventListener("click", handleDisconnect);
+  $("#btn-toggle-warp").addEventListener("click", handleWarpToggle);
+  $("#btn-simple-warp").addEventListener("click", handleWarpToggle);
+
+  $("#simple-account-select").addEventListener("change", async (e) => {
+    if (api() && e.target.value) {
+      await api().switch_account(e.target.value, false);
+      showToast("Aktif hesap değiştirildi.", "info", 2000);
+    }
   });
 
   $("#btn-refresh").addEventListener("click", async () => {
@@ -583,60 +938,55 @@
     try {
       const snap = await api().refresh_now();
       renderState(snap);
-      showToast("Kota ve bağlantı durumu güncellendi.", "info", 2400);
+      showToast("Kota ve ağ durumu güncellendi.", "info", 2200);
     } finally {
       btn.classList.remove("spinning");
     }
   });
 
-  $("#btn-toggle-warp").addEventListener("click", async () => {
-    if (!api()) return;
-    const res = await api().toggle_warp();
-    if (res && res.message) showToast(res.message, res.ok ? "success" : "error");
-  });
-
-  $("#btn-connect-gsbwifi").addEventListener("click", async () => {
-    if (!api()) return;
-    const res = await api().connect_wifi(null);
-    if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
-  });
-
   $("#btn-open-portal").addEventListener("click", () => api() && api().open_portal_browser());
   $("#btn-clear-logs").addEventListener("click", async () => {
-    if (api()) {
-      await api().clear_logs();
-      $("#log-console").innerHTML = "";
-    }
+    if (api()) { await api().clear_logs(); $("#log-console").innerHTML = ""; }
   });
 
   async function doImportLegacy() {
     if (!api()) return;
     const res = await api().import_legacy();
-    if (res && res.ok) {
-      showToast(`${res.count} hesap şifreli kasaya aktarıldı!`, "success");
-    } else {
-      showToast((res && res.message) || "Eski yapılandırma bulunamadı.", "warn");
-    }
+    showToast(res?.ok ? `${res.count} hesap şifreli kasaya aktarıldı.` : (res?.message || "Eski dosya bulunamadı."), res?.ok ? "success" : "warn");
   }
   $("#btn-import-legacy").addEventListener("click", doImportLegacy);
   $("#btn-import-legacy-banner").addEventListener("click", doImportLegacy);
 
-  // Quick policy buttons + settings radio
+  // Auto-Logout Timer buttons
+  $$("[data-timer]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!api()) return;
+      const mins = parseInt(btn.dataset.timer, 10);
+      const res = await api().set_auto_logout(mins);
+      if (res && res.message) showToast(res.message, "info");
+    });
+  });
+  $("#btn-cancel-timer").addEventListener("click", async () => {
+    if (!api()) return;
+    const res = await api().cancel_auto_logout();
+    if (res && res.message) showToast(res.message, "info");
+  });
+
+  // Policy & Settings wiring
   async function setPolicy(policy) {
     if (!api()) return;
     await api().update_settings({ other_device_policy: policy });
     const names = { ask: "Bana Sor", auto: "Otomatik At", never: "Sadece Bildir" };
-    showToast(`Başka cihaz politikası: ${names[policy] || policy}`, "info", 2400);
+    showToast(`Başka cihaz politikası: ${names[policy] || policy}`, "info", 2200);
   }
-  $$(".seg-btn").forEach((b) => b.addEventListener("click", () => setPolicy(b.dataset.policy)));
+  $$("[data-policy]").forEach((b) => b.addEventListener("click", () => setPolicy(b.dataset.policy)));
   $$('input[name="policy"]').forEach((r) => r.addEventListener("change", () => setPolicy(r.value)));
 
-  // Quick Auto-Pilot toggle
-  $("#quick-autopilot-toggle").addEventListener("change", async (e) => {
-    if (api()) await api().update_settings({ auto_pilot: e.target.checked });
-  });
-
-  // Settings switches & inputs
+  for (const el of [$("#quick-autopilot-toggle"), $("#simple-autopilot-toggle")]) {
+    el.addEventListener("change", async (e) => {
+      if (api()) await api().update_settings({ auto_pilot: e.target.checked });
+    });
+  }
   $$("[data-setting]").forEach((el) => {
     el.addEventListener("change", async () => {
       if (api()) await api().update_settings({ [el.dataset.setting]: el.checked });
@@ -648,17 +998,19 @@
       if (api() && !isNaN(val)) await api().update_settings({ [el.dataset.settingNum]: val });
     });
   });
+  $$("[data-setting-float]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const val = parseFloat(el.value);
+      if (api() && !isNaN(val)) await api().update_settings({ [el.dataset.settingFloat]: val });
+    });
+  });
   $$("[data-setting-text]").forEach((el) => {
     el.addEventListener("change", async () => {
       if (api() && el.value.trim()) await api().update_settings({ [el.dataset.settingText]: el.value.trim() });
     });
   });
-  $("#theme-select").addEventListener("change", async (e) => {
-    applyTheme(e.target.value);
-    if (api()) await api().update_settings({ theme: e.target.value });
-  });
 
-  // ── Event Receiver from Python Backend ──────────────────────────────────
+  // ── Backend Event Receiver ──────────────────────────────────────────────
   window.__pulseEvent = (type, payload) => {
     if (type === "state") renderState(payload);
     else if (type === "bandwidth") renderBandwidth(payload);

@@ -80,6 +80,36 @@ class DesktopAPI:
     def scan_wifi(self) -> list[str]:
         return self.engine.scan_wifi()
 
+    def scan_modems(self, active_scan: bool = True) -> dict[str, Any]:
+        return self.engine.scan_modems(active_scan=active_scan)
+
+    def connect_modem(self, ssid: str, bssid: str, save_preferred: bool = False) -> dict[str, Any]:
+        return self.engine.connect_modem(ssid=ssid, bssid=bssid, save_preferred=save_preferred)
+
+    def get_dns_status(self) -> dict[str, Any]:
+        return self.engine.get_dns_status()
+
+    def benchmark_dns(self) -> dict[str, Any]:
+        return self.engine.benchmark_dns()
+
+    def apply_dns_preset(self, preset_id: str) -> dict[str, Any]:
+        return self.engine.apply_dns_preset(preset_id=preset_id)
+
+    def apply_custom_dns(self, primary: str, secondary: str = "") -> dict[str, Any]:
+        return self.engine.apply_custom_dns(primary=primary, secondary=secondary)
+
+    def flush_dns(self) -> dict[str, Any]:
+        return self.engine.flush_dns()
+
+    def run_ping_suite(self) -> dict[str, Any]:
+        return self.engine.run_ping_suite()
+
+    def set_auto_logout(self, minutes: int) -> dict[str, Any]:
+        return self.engine.set_auto_logout(minutes=minutes)
+
+    def cancel_auto_logout(self) -> dict[str, Any]:
+        return self.engine.cancel_auto_logout()
+
     def open_portal_browser(self) -> bool:
         webbrowser.open(BASE_URL)
         return True
@@ -203,10 +233,10 @@ def main() -> None:
         title="GSB Pulse",
         url=ui_index.as_uri(),
         js_api=api,
-        width=1040,
-        height=720,
+        width=1100,
+        height=740,
         min_size=(840, 600),
-        background_color="#0b1018",
+        background_color="#1b1f23",
         hidden=start_minimized,
     )
     window_ref["win"] = win

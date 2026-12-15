@@ -125,6 +125,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_pilot": True,                 # Background keep-alive & auto-reconnect
     "auto_switch_wifi": False,          # Automatically switch Wi-Fi to target_ssid when disconnected
     "target_ssid": "GSBWIFI",
+    "preferred_bssid": "",              # Optional preferred AP MAC address
     "auto_warp": False,                 # Automatically connect Cloudflare WARP after GSB login
     "pause_warp_for_login": True,       # Temporarily pause WARP during portal auth if needed
     "minimize_to_tray": True,           # Hide to system tray instead of exiting on window close
@@ -133,7 +134,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "check_interval_sec": 20,           # Auto-Pilot connectivity check interval
     "quota_poll_sec": 300,              # GSB updates quota every 5 min
     "aggressive_retries": 6,            # Fast fail-fast retries during evening congestion
-    "theme": "dark",                    # "dark" | "light" | "system"
+    "theme": "komuta",                  # "komuta" | "kagit" | "terminal" | "gece"
+    "ui_mode": "advanced",              # "simple" | "advanced"
+    "low_quota_warn_gb": 2.0,           # Low-quota threshold in GB
     "verify_ssl": True,                 # Try verified HTTPS first, fallback if captive portal intercepts
     "notifications": True,
 }

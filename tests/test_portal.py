@@ -191,6 +191,56 @@ class TestGSBPulse(unittest.TestCase):
         self.assertEqual(res_never.status, "other_device_connected")
         self.assertIsNone(res_never.pending_kick)
 
+    def test_bssid_parser_and_scoring(self) -> None:
+        from core.wifi_bssid import parse_netsh_bssid_output
+
+        sample = """
+SSID 1 : GSBWIFI
+    Authentication : Open
+    BSSID 1 : 70:70:8b:57:a8:80
+         Signal : 70%
+         Radio type : 802.11g
+         Band : 2.4 GHz
+         Channel : 1
+         Bss Load:
+             Connected Stations: 18
+             Channel Utilization: 140 (55 %)
+    BSSID 2 : 70:70:8b:68:0f:41
+         Signal : 68%
+         Radio type : 802.11ac
+         Band : 5 GHz
+         Channel : 44
+         Bss Load:
+             Connected Stations: 2
+             Channel Utilization: 10 (4 %)
+"""
+        aps = parse_netsh_bssid_output(sample, current_bssid="70:70:8b:57:a8:80")
+        self.assertEqual(len(aps), 2)
+        # 5 GHz + lightly loaded AP must beat congested 2.4 GHz AP!
+        self.assertEqual(aps[0]["bssid"], "70:70:8b:68:0f:41")
+        self.assertTrue(aps[0]["recommended"])
+        self.assertTrue(aps[0]["is_5ghz"])
+        self.assertEqual(aps[0]["connected_stations"], 2)
+        self.assertEqual(aps[0]["channel_util_pct"], 4)
+        self.assertTrue(aps[1]["is_current"])
+
+    def test_dns_validation_and_packet(self) -> None:
+        from core.dns_manager import _build_dns_query_packet, _validate_ipv4
+
+        self.assertEqual(_validate_ipv4("1.1.1.1"), "1.1.1.1")
+        self.assertIsNone(_validate_ipv4("999.1.1.1"))
+        pkt = _build_dns_query_packet("wifi.gsb.gov.tr")
+        self.assertGreater(len(pkt), 20)
+        self.assertIn(b"gsb", pkt)
+
+    def test_no_edevlet_in_ui(self) -> None:
+        ui_dir = Path(__file__).resolve().parent.parent / "ui"
+        for f in ui_dir.glob("*"):
+            if f.is_file():
+                txt = f.read_text(encoding="utf-8").lower()
+                self.assertNotIn("e-devlet", txt, f"Found e-devlet in {f.name}")
+                self.assertNotIn("edevlet", txt, f"Found edevlet in {f.name}")
+
 
 if __name__ == "__main__":
     unittest.main()
