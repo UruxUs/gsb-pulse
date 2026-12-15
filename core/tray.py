@@ -12,6 +12,7 @@ import pystray
 
 STATUS_COLORS = {
     "connected": ((16, 185, 129), (6, 78, 59)),          # Emerald
+    "connected_no_portal": ((16, 185, 129), (6, 78, 59)),
     "authenticated_limited": ((56, 189, 248), (12, 74, 110)),
     "connecting": ((245, 158, 11), (120, 53, 15)),        # Amber
     "portal_login_needed": ((245, 158, 11), (120, 53, 15)),
@@ -209,6 +210,8 @@ class TrayController:
         lines = ["GSB Pulse"]
         if status == "connected":
             lines.append("Durum: Bağlı" + (" + WARP" if warp_on else ""))
+        elif status == "connected_no_portal":
+            lines.append("Durum: GSBWIFI Bağlı" + (" + WARP" if warp_on else ""))
         elif status == "portal_login_needed":
             lines.append("Durum: Giriş Bekleniyor")
         elif status == "connecting":

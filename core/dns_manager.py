@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import ipaddress
 import os
 import re
@@ -160,7 +161,8 @@ def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
                 break
 
     using_public_dns = any(s in KNOWN_PUBLIC_DNS for s in servers)
-    custom_dns_on = (mode == "static") or using_public_dns
+    # Only treat custom DNS as ON when user explicitly set Static DNS (some dorm DHCPs assign 1.1.1.1)
+    custom_dns_on = (mode == "static")
 
     return {
         "interface": iface,
@@ -248,14 +250,87 @@ def benchmark_dns_presets() -> dict[str, Any]:
     }
 
 
+class _SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", wintypes.LPVOID),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIconOrMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
+
+
+_SEE_MASK_NOCLOSEPROCESS = 0x00000040
+_WAIT_TIMEOUT = 0x00000102
+
+
+def _run_elevated_commands(commands: list[str]) -> tuple[bool, str]:
+    """Run commands with Administrator privileges, waiting for UAC & process exit."""
+    if is_admin():
+        for cmd in commands:
+            res = _run_hidden(["cmd", "/c", cmd], timeout=10)
+            if res.returncode != 0:
+                raw_err = (res.stderr or res.stdout or "Komut başarısız oldu.").strip()
+                return False, humanize_win_error(raw_err)
+        return True, "İşlem yönetici yetkisiyle tamamlandı."
+
+    joined = " & ".join(commands)
+    sei = _SHELLEXECUTEINFOW()
+    sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
+    sei.fMask = _SEE_MASK_NOCLOSEPROCESS
+    sei.lpVerb = "runas"
+    sei.lpFile = "cmd.exe"
+    sei.lpParameters = f'/c "{joined}"'
+    sei.nShow = 0  # SW_HIDE
+
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+
+    if not shell32.ShellExecuteExW(ctypes.byref(sei)):
+        return False, "Windows Yönetici İzni (UAC) onaylanmadı."
+
+    if not sei.hProcess:
+        time.sleep(1.5)
+        return True, "İşlem yönetici izniyle başlatıldı."
+
+    try:
+        wait_rc = kernel32.WaitForSingleObject(sei.hProcess, 15000)
+        if wait_rc == _WAIT_TIMEOUT:
+            return False, "Yönetici izni komutu zaman aşımına uğradı."
+        exit_code = wintypes.DWORD()
+        if kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(exit_code)) and exit_code.value != 0:
+            return False, f"Yönetici komutu hata koduyla döndü (kod={exit_code.value})."
+        return True, "İşlem Windows Yönetici İzni (UAC) ile tamamlandı."
+    finally:
+        kernel32.CloseHandle(sei.hProcess)
+
+
 def flush_dns_cache() -> tuple[bool, str]:
     try:
         res = _run_hidden(["ipconfig", "/flushdns"], timeout=6)
-        if res.returncode == 0:
+        combined = f"{res.stdout} {res.stderr}".lower()
+        if res.returncode == 0 and "elevation" not in combined and "yükseltme" not in combined:
             return True, "Windows DNS önbelleği temizlendi."
-        return False, humanize_win_error((res.stderr or res.stdout or "DNS temizlenemedi.").strip())
-    except Exception as exc:
-        return False, f"DNS temizleme hatası: {exc}"
+    except Exception:
+        pass
+
+    # If standard run failed or required elevation, explicitly request UAC
+    ok, msg = _run_elevated_commands(["ipconfig /flushdns"])
+    if ok:
+        return True, "Windows DNS önbelleği yönetici izniyle temizlendi."
+    return False, msg
 
 
 def _validate_ipv4(addr: str) -> str | None:
@@ -269,28 +344,7 @@ def _validate_ipv4(addr: str) -> str | None:
 
 
 def _run_elevated_netsh(commands: list[str]) -> tuple[bool, str]:
-    """Run netsh commands elevated (directly if admin, else single Windows UAC prompt)."""
-    if is_admin():
-        for cmd in commands:
-            res = _run_hidden(["cmd", "/c", cmd], timeout=8)
-            if res.returncode != 0:
-                raw_err = (res.stderr or res.stdout or "Komut başarısız oldu.").strip()
-                return False, humanize_win_error(raw_err)
-        return True, "DNS ayarları güncellendi."
-
-    joined = " & ".join(commands) + " & ipconfig /flushdns"
-    rc = ctypes.windll.shell32.ShellExecuteW(
-        None,
-        "runas",
-        "cmd.exe",
-        f'/c "{joined}"',
-        None,
-        0,  # SW_HIDE
-    )
-    if rc <= 32:
-        return False, "Windows Yönetici İzni (UAC) onaylanmadığı için DNS değiştirilemedi."
-    time.sleep(1.6)
-    return True, "DNS değişikliği Windows Yönetici İzni (UAC) ile uygulandı."
+    return _run_elevated_commands([*commands, "ipconfig /flushdns"])
 
 
 def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interface_name: str | None = None) -> tuple[bool, str]:

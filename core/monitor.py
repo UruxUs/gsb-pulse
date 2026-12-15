@@ -114,7 +114,7 @@ class PulseEngine:
     # ── Context-Aware Subtle Diagnostics & Quota Insights ────────────────────
 
     def _build_portal_hints(self, overall: str) -> tuple[list[str], bool]:
-        """Return polite, context-aware possible causes and whether DNS is likely hiding the quota/portal."""
+        """Return polite, context-aware possible causes and whether static custom DNS is hiding quota."""
         if overall == "connected":
             return [], False
 
@@ -127,9 +127,8 @@ class PulseEngine:
         custom_dns_on = bool((self._dns or {}).get("custom_dns_on"))
         gsb_ip = (self._dns or {}).get("system_gsb_ip", "")
 
-        dns_blocks_quota = (not self._portal.reachable) and (
-            custom_dns_on or (bool(wifi.get("connected")) and not gsb_ip)
-        )
+        # Only show "Disable Custom DNS" callout when a static/custom DNS is actually active!
+        dns_blocks_quota = (not self._portal.reachable) and custom_dns_on
 
         if not wifi.get("connected") and not self._internet.get("online"):
             hints.append("Bilgisayar şu an bir Wi-Fi ağına bağlı görünmüyor. Modemler sekmesinden yakındaki GSB erişim noktasını seçebilirsiniz.")
@@ -138,11 +137,11 @@ class PulseEngine:
 
         if custom_dns_on and not self._portal.reachable:
             hints.append(
-                f"Aktif DNS ({', '.join(dns_servers[:2]) or dns_mode}) wifi.gsb.gov.tr adresini çözümleyemediği için kota ve portal görünmüyor olabilir. Özel DNS'i kapatarak yurt DNS'ine geçebilirsiniz."
+                f"Özel/statik DNS ({', '.join(dns_servers[:2]) or dns_mode}) wifi.gsb.gov.tr adresini çözümleyemediği için kota ve portal görünmüyor olabilir. Özel DNS'i kapatarak yurt DNS'ine geçebilirsiniz."
             )
         elif wifi.get("connected") and not gsb_ip and not self._portal.reachable:
             hints.append(
-                "wifi.gsb.gov.tr şu an DNS üzerinden çözümlenemedi. Bazı yurtlarda giriş sonrası ağ otomatik 1.1.1.1 DNS dağıttığı için kota sayfası harici DNS ile kapanabiliyor; DNS önbelleğini temizlemeyi veya Otomatik DNS'e geçmeyi deneyebilirsiniz."
+                f"Ağınız şu an Otomatik (DHCP) üzerinden {', '.join(dns_servers[:2]) or 'yurt DNS'} kullanıyor ve oturum açıkken wifi.gsb.gov.tr adresi çözümlenemiyor. Kotanız son başarılı eşitlemeden önbellekte tutulur."
             )
 
         if warp_on and not self._portal.reachable:
@@ -153,9 +152,6 @@ class PulseEngine:
 
         if overall == "portal_login_needed":
             hints.append("GSB ağına bağlısınız ancak oturum henüz doğrulanmamış. 'Tek Tıkla Bağlan' ile giriş yapabilirsiniz.")
-
-        if not self._portal.reachable and wifi.get("connected") and not custom_dns_on:
-            hints.append("GSB portal sunucusu yoğunluk (özellikle akşam saatleri) nedeniyle geçici olarak yanıt vermiyor olabilir.")
 
         return hints[:4], dns_blocks_quota
 
@@ -196,10 +192,14 @@ class PulseEngine:
             else:
                 portal_dict["live_session_seconds"] = 0
 
+            is_gsb_ssid = any(k in (self._wifi.get("ssid") or "").lower() for k in ("gsb", "kyk"))
+
             if self._busy:
                 overall = "connecting"
             elif self._portal.authenticated and self._internet.get("online"):
                 overall = "connected"
+            elif is_gsb_ssid and self._internet.get("online") and not self._internet.get("captive_portal"):
+                overall = "connected_no_portal"
             elif self._portal.authenticated:
                 overall = "authenticated_limited"
             elif self._internet.get("captive_portal") or (self._portal.reachable and not self._portal.authenticated):

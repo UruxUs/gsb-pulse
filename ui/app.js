@@ -196,7 +196,9 @@
 
     const titleMap = { total: "GENEL KOTA", toplam: "GENEL KOTA", "social media": "SOSYAL MEDYA KOTASI", "sosyal medya": "SOSYAL MEDYA KOTASI" };
     $(`#${prefix}-pkg-title`).textContent = titleMap[(pkg.package_type || "").toLowerCase()] || pkg.package_type || defaultTitle;
-    $(`#${prefix}-pkg-dates`).textContent = pkg.start_date && pkg.end_date ? `${pkg.start_date} – ${pkg.end_date}` : "Aktif dönem";
+    $(`#${prefix}-pkg-dates`).textContent = pkg.cached_note
+      ? pkg.cached_note
+      : (pkg.start_date && pkg.end_date ? `${pkg.start_date} – ${pkg.end_date}` : "Aktif dönem");
     pctBadge.textContent = `${pct.toFixed(1)}%`;
     $(`#${prefix}-rem-gb`).textContent = fmtRingGB(pkg.remaining_mb);
     $(`#${prefix}-total-gb`).textContent = fmtGB(pkg.total_mb);
@@ -428,9 +430,14 @@
     $("#btn-relaunch-admin").classList.toggle("hidden", Boolean(dns.is_admin));
     const masterToggle = $("#dns-master-toggle");
     if (masterToggle) masterToggle.checked = Boolean(dns.custom_dns_on);
-    $("#dns-master-desc").textContent = dns.custom_dns_on
-      ? `Özel DNS açık (${(dns.servers || []).join(", ") || "Statik"}). Kotayı görmek için kapatabilirsiniz.`
-      : "Özel DNS kapalı (Otomatik / Yurt DNS). GSB portalı ve kota için önerilen mod.";
+    $("#btn-dns-see-quota").classList.toggle("hidden", !dns.custom_dns_on);
+    if (dns.custom_dns_on) {
+      $("#dns-master-desc").textContent = `Özel/Statik DNS açık (${(dns.servers || []).join(", ") || "Statik"}). Kotayı görmek için kapatabilirsiniz.`;
+    } else if (dns.using_public_dns) {
+      $("#dns-master-desc").textContent = `Özel DNS kapalı (Otomatik DHCP aktif). Ağınız şu an DHCP ile ${(dns.servers || []).join(", ")} dağıtıyor.`;
+    } else {
+      $("#dns-master-desc").textContent = "Özel DNS kapalı (Otomatik / Yurt DNS). GSB portalı ve kota için önerilen mod.";
+    }
 
     const grid = $("#dns-presets-grid");
     const presets = dns.presets || [];
@@ -705,6 +712,15 @@
       sub = "İnternet doğrulandı • Canlı kota izleniyor";
       btnText = "Yeniden Doğrula";
       showDisc = true;
+    } else if (overall === "connected_no_portal") {
+      const ssidName = (st.wifi && st.wifi.ssid) || "GSBWIFI";
+      const latTxt = inet.latency_ms != null ? `${inet.latency_ms} ms` : "Aktif";
+      pill.textContent = `${ssidName} Bağlı`;
+      pill.classList.add("connected");
+      title = `${ssidName} Bağlantısı Aktif`;
+      sub = `İnternet erişimi doğrulandı (${latTxt}) • Portal şu an yanıt vermiyor`;
+      btnText = "Kotayı Yenile";
+      showDisc = false;
     } else if (overall === "authenticated_limited") {
       hero.classList.add("state-warn");
       sHero.classList.add("state-warn");
@@ -768,15 +784,32 @@
     $("#meta-login-time").textContent = portal.login_time || "—";
     updateLatencyOrTimerLabel(inet.latency_ms);
 
-    // Quotas (Advanced + Simple)
-    renderRing("primary", portal.primary, "GENEL KOTA");
+    // Quotas (Advanced + Simple) with Cached Quota Fallback when portal is temporarily unreachable
+    const activeAcc = (st.accounts || []).find((a) => a.is_active);
+    let primaryPkg = portal.primary;
+    if (!primaryPkg && activeAcc && activeAcc.last_remaining_mb != null && activeAcc.last_total_mb) {
+      const rem = activeAcc.last_remaining_mb;
+      const tot = activeAcc.last_total_mb;
+      primaryPkg = {
+        package_type: "GENEL KOTA",
+        total_mb: tot,
+        remaining_mb: rem,
+        used_mb: Math.max(0, tot - rem),
+        percent_remaining: tot > 0 ? (rem / tot) * 100 : 0,
+        cached_note: `Son bilinen kota (${fmtTimeAgo(activeAcc.last_sync)})`,
+      };
+    }
+
+    renderRing("primary", primaryPkg, "GENEL KOTA");
     renderRing("social", portal.social, "SOSYAL MEDYA KOTASI");
-    $("#quota-last-sync").textContent = portal.authenticated ? fmtTimeAgo(portal.fetched_at) : "—";
+    $("#quota-last-sync").textContent = portal.authenticated
+      ? fmtTimeAgo(portal.fetched_at)
+      : (activeAcc?.last_sync ? `Önbellek (${fmtTimeAgo(activeAcc.last_sync)})` : "—");
 
     const insights = st.quota_insights || {};
     $("#quota-today-used").textContent = insights.today_used_mb != null ? fmtGB(insights.today_used_mb) : "—";
     const lowBox = $("#low-quota-note");
-    if (insights.low_warning && portal.primary) {
+    if (insights.low_warning && primaryPkg) {
       lowBox.classList.remove("hidden");
       lowBox.textContent = `Düşük kota uyarısı: Kalan kotanız ${insights.low_threshold_gb} GB eşiğinin altında.`;
     } else {
@@ -784,14 +817,14 @@
     }
 
     // Simple quota bar
-    if (portal.primary) {
-      const p = portal.primary;
-      $("#simple-quota-text").textContent = `${fmtGB(p.remaining_mb)} / ${fmtGB(p.total_mb)} (${p.percent_remaining.toFixed(0)}%)`;
+    if (primaryPkg) {
+      const p = primaryPkg;
+      $("#simple-quota-text").textContent = `${fmtGB(p.remaining_mb)} / ${fmtGB(p.total_mb)} (${p.percent_remaining.toFixed(0)}%)${p.cached_note ? " • Önbellek" : ""}`;
       const bar = $("#simple-quota-bar");
       bar.style.width = `${Math.max(0, Math.min(100, p.percent_remaining)).toFixed(1)}%`;
       bar.classList.toggle("low", p.percent_remaining <= 15);
       bar.classList.toggle("warn", p.percent_remaining > 15 && p.percent_remaining <= 35);
-      $("#simple-quota-days").textContent = `Kalan süre: ${p.remaining_time || "—"}`;
+      $("#simple-quota-days").textContent = p.cached_note ? p.cached_note : `Kalan süre: ${p.remaining_time || "—"}`;
       $("#simple-quota-daily").textContent = p.daily_budget_mb ? `Günlük: ~${fmtGB(p.daily_budget_mb)}` : "Günlük: —";
     } else {
       $("#simple-quota-text").textContent = "Bağlanınca görünür";
@@ -946,6 +979,15 @@
   // ── Core Actions ────────────────────────────────────────────────────────
   async function handleConnect() {
     if (!api()) return;
+    if (currentState && currentState.overall_status === "connected_no_portal") {
+      const snap = await api().refresh_now();
+      renderState(snap);
+      showToast(
+        snap?.portal?.authenticated ? "Canlı kota güncellendi!" : "Bağlantı aktif; portal şu an yanıt vermedi.",
+        snap?.portal?.authenticated ? "success" : "info",
+      );
+      return;
+    }
     if (!currentState?.accounts?.length) {
       openAccountModal(null);
       showToast("Önce bir GSB hesabı ekleyin.", "warn");
