@@ -16,6 +16,8 @@ from core.dns_manager import (
     benchmark_dns_presets,
     flush_dns_cache,
     get_current_dns,
+    relaunch_as_admin,
+    resolve_system_gsb_ip,
 )
 from core.network import (
     BandwidthMeter,
@@ -111,10 +113,10 @@ class PulseEngine:
 
     # ── Context-Aware Subtle Diagnostics & Quota Insights ────────────────────
 
-    def _build_portal_hints(self, overall: str) -> list[str]:
-        """Return polite, context-aware possible causes when portal/network is degraded."""
+    def _build_portal_hints(self, overall: str) -> tuple[list[str], bool]:
+        """Return polite, context-aware possible causes and whether DNS is likely hiding the quota/portal."""
         if overall == "connected":
-            return []
+            return [], False
 
         hints: list[str] = []
         wifi = self._wifi or {}
@@ -122,17 +124,29 @@ class PulseEngine:
         warp_on = bool((self._warp or {}).get("connected"))
         dns_mode = (self._dns or {}).get("mode", "")
         dns_servers = (self._dns or {}).get("servers") or []
+        custom_dns_on = bool((self._dns or {}).get("custom_dns_on"))
+        gsb_ip = (self._dns or {}).get("system_gsb_ip", "")
+
+        dns_blocks_quota = (not self._portal.reachable) and (
+            custom_dns_on or (bool(wifi.get("connected")) and not gsb_ip)
+        )
 
         if not wifi.get("connected") and not self._internet.get("online"):
             hints.append("Bilgisayar şu an bir Wi-Fi ağına bağlı görünmüyor. Modemler sekmesinden yakındaki GSB erişim noktasını seçebilirsiniz.")
         elif ssid and not any(k in ssid.lower() for k in ("gsb", "kyk")) and not self._portal.reachable:
             hints.append(f"Şu an '{ssid}' ağına bağlısınız. Bu ağ yurt GSB bağlantısı üzerinden çıkmıyorsa wifi.gsb.gov.tr portalına erişilemez.")
 
-        if warp_on and not self._portal.reachable:
-            hints.append("Cloudflare WARP şu an açık; bazı yurt ağlarında GSB portal sayfasının açılmasını engelleyebilir.")
+        if custom_dns_on and not self._portal.reachable:
+            hints.append(
+                f"Aktif DNS ({', '.join(dns_servers[:2]) or dns_mode}) wifi.gsb.gov.tr adresini çözümleyemediği için kota ve portal görünmüyor olabilir. Özel DNS'i kapatarak yurt DNS'ine geçebilirsiniz."
+            )
+        elif wifi.get("connected") and not gsb_ip and not self._portal.reachable:
+            hints.append(
+                "wifi.gsb.gov.tr şu an DNS üzerinden çözümlenemedi. Bazı yurtlarda giriş sonrası ağ otomatik 1.1.1.1 DNS dağıttığı için kota sayfası harici DNS ile kapanabiliyor; DNS önbelleğini temizlemeyi veya Otomatik DNS'e geçmeyi deneyebilirsiniz."
+            )
 
-        if dns_mode == "static" and dns_servers and not self._portal.reachable:
-            hints.append(f"Özel DNS ({', '.join(dns_servers[:2])}) aktif. Portal yönlendirmesi için DNS sekmesinden geçici olarak 'Otomatik (DHCP)' seçmeyi deneyebilirsiniz.")
+        if warp_on and not self._portal.reachable:
+            hints.append("Cloudflare WARP şu an açık; GSB portalına yerel erişimi engelleyebilir.")
 
         if overall == "authenticated_limited":
             hints.append("GSB oturumu aktif görünüyor ancak internet yanıtı gecikiyor. DNS önbelleğini temizlemek veya daha az yoğun bir modeme geçmek yardımcı olabilir.")
@@ -140,10 +154,10 @@ class PulseEngine:
         if overall == "portal_login_needed":
             hints.append("GSB ağına bağlısınız ancak oturum henüz doğrulanmamış. 'Tek Tıkla Bağlan' ile giriş yapabilirsiniz.")
 
-        if not self._portal.reachable and wifi.get("connected"):
-            hints.append("GSB portal sunucusu yoğunluk (özellikle akşam saatleri) veya geçici bakım nedeniyle yanıt vermiyor olabilir.")
+        if not self._portal.reachable and wifi.get("connected") and not custom_dns_on:
+            hints.append("GSB portal sunucusu yoğunluk (özellikle akşam saatleri) nedeniyle geçici olarak yanıt vermiyor olabilir.")
 
-        return hints[:4]
+        return hints[:4], dns_blocks_quota
 
     def _compute_quota_insights(self, history: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
         primary = self._portal.primary_package()
@@ -198,7 +212,7 @@ class PulseEngine:
             owner_key = self._portal.owner_name or (self.vault.get_active_account_id() or "default")
             history = self.vault.get_quota_history(owner_key=owner_key, limit=30)
             insights = self._compute_quota_insights(history, settings)
-            hints = self._build_portal_hints(overall)
+            hints, dns_blocks_quota = self._build_portal_hints(overall)
 
             return {
                 "contract_version": "2.0",
@@ -209,6 +223,7 @@ class PulseEngine:
                 "internet": dict(self._internet),
                 "portal": portal_dict,
                 "portal_hints": hints,
+                "dns_blocks_quota": dns_blocks_quota,
                 "quota_insights": insights,
                 "warp": dict(self._warp),
                 "dns": dict(self._dns),
@@ -296,6 +311,7 @@ class PulseEngine:
         inet = check_internet_connectivity(timeout=2.5)
         warp = get_warp_status()
         dns = get_current_dns()
+        dns["system_gsb_ip"] = resolve_system_gsb_ip()
         with self._lock:
             self._wifi = wifi
             self._internet = inet
@@ -405,6 +421,7 @@ class PulseEngine:
                 password=password,
                 other_device_policy=policy,
                 max_retries=retries,
+                peak_hour_mode=bool(settings.get("peak_hour_mode", True)),
                 progress_cb=lambda m: self._set_busy(True, m),
             )
 
@@ -596,6 +613,8 @@ class PulseEngine:
         preset = next((p for p in DNS_PRESETS if p["id"] == preset_id), None)
         if not preset:
             return {"ok": False, "message": "Geçersiz DNS profili."}
+        if preset_id != "dhcp":
+            self.vault.update_settings({"last_custom_dns_preset": preset_id})
         ok, msg = apply_dns(
             primary=preset["primary"],
             secondary=preset["secondary"],
@@ -603,8 +622,43 @@ class PulseEngine:
         )
         self.add_log("success" if ok else "warn", msg)
         self._refresh_network_and_warp()
+        self._refresh_portal()
         self._emit("state", self.get_snapshot())
         return {"ok": ok, "message": msg, "dns": self._dns}
+
+    def toggle_custom_dns(self, enable: bool) -> dict[str, Any]:
+        """Turn custom DNS OFF (DHCP / raw network DNS so GSB quota works) or back ON."""
+        if not enable:
+            return self.apply_dns_preset("dhcp")
+        last_id = self.vault.get_settings().get("last_custom_dns_preset", "cloudflare")
+        if last_id == "dhcp":
+            last_id = "cloudflare"
+        return self.apply_dns_preset(last_id)
+
+    def see_quota_disable_dns(self) -> dict[str, Any]:
+        """One-click recovery: disable custom DNS (set DHCP), flush cache, and refresh portal quota."""
+        self.add_log("info", "Kotayı görmek için özel DNS kapatılıyor ve portal sorgulanıyor…")
+        ok, msg = apply_dns(dhcp=True)
+        flush_dns_cache()
+        if not ok:
+            self.add_log("warn", msg)
+            return {"ok": False, "message": msg}
+        time.sleep(0.8)
+        self._refresh_network_and_warp()
+        portal = self._refresh_portal()
+        self._emit("state", self.get_snapshot())
+        if portal.authenticated:
+            return {"ok": True, "message": "Özel DNS kapatıldı ve canlı kotanız yüklendi!"}
+        if portal.reachable:
+            return {"ok": True, "message": "Özel DNS kapatıldı, GSB portalı artık erişilebilir."}
+        return {
+            "ok": False,
+            "message": "Özel DNS kapatıldı ancak ağın kendi DHCP sunucusu (ör. 1.1.1.1) hâlâ wifi.gsb.gov.tr adresini çözemiyor.",
+        }
+
+    def request_admin_relaunch(self) -> dict[str, Any]:
+        ok, msg = relaunch_as_admin()
+        return {"ok": ok, "message": msg}
 
     def apply_custom_dns(self, primary: str, secondary: str = "") -> dict[str, Any]:
         ok, msg = apply_dns(primary=primary, secondary=secondary, dhcp=False)

@@ -483,6 +483,34 @@ html[data-mode="advanced"] .simple-brand-inline {
   line-height: 1.45;
 }
 
+.dns-quota-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--accent-brass-soft);
+  border: 1px solid var(--accent-brass);
+  font-size: 12px;
+}
+.dns-quota-callout strong {
+  display: block;
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+.dns-toggle-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-left: 3px solid var(--accent-brass);
+}
+.dns-toggle-info strong {
+  display: block;
+  font-size: 13.5px;
+}
+
 /* ── SIMPLE MODE LAYOUT ─────────────────────────────────────────────────── */
 .simple-workspace {
   flex: 1;
@@ -804,6 +832,25 @@ html[data-mode="advanced"] .simple-brand-inline {
 .radar-axis { stroke: var(--border); stroke-width: 0.8; opacity: 0.7; }
 .radar-lbl { fill: var(--text-3); font-size: 8px; font-family: var(--font-mono); }
 .radar-center-dot { fill: var(--text-1); stroke: var(--accent-brass); stroke-width: 2; }
+.radar-sweep-arm {
+  transform-origin: 0px 0px;
+  animation: radar-sweep 5.5s linear infinite;
+}
+.radar-pulse-wave {
+  fill: none;
+  stroke: var(--accent-olive);
+  stroke-width: 1.4;
+  transform-origin: 0px 0px;
+  animation: radar-pulse-out 3.2s ease-out infinite;
+}
+@keyframes radar-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes radar-pulse-out {
+  0% { r: 6; opacity: 0.75; }
+  100% { r: 102; opacity: 0; }
+}
 
 .radar-node { cursor: pointer; }
 .radar-node circle.blip { stroke-width: 1.5; transition: r 0.14s; }

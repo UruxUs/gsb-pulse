@@ -11,8 +11,10 @@ Handles:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 import html as stdhtml
+import random
 import re
 import time
 from typing import Any, Callable
@@ -20,6 +22,7 @@ from urllib.parse import urljoin, urlparse
 
 from lxml import html as lxml_html
 import requests
+from requests.adapters import HTTPAdapter
 import urllib3
 
 
@@ -591,10 +594,14 @@ class GSBPortalClient:
 
     def _new_session(self) -> requests.Session:
         s = requests.Session()
+        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
         s.headers.update({
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.7,en;q=0.5",
+            "Connection": "keep-alive",
         })
         return s
 
@@ -678,15 +685,42 @@ class GSBPortalClient:
         except requests.RequestException as exc:
             return False, f"Oturum sonlandırma ağ hatası: {exc.__class__.__name__}"
 
+    def _fetch_login_page_race(self, timeout_pair: tuple[float, float]) -> tuple[requests.Session, requests.Response] | None:
+        """During evening congestion, race 2 clean GET /login.html requests; first healthy response wins."""
+        def _probe() -> tuple[requests.Session, requests.Response]:
+            sess = self._new_session()
+            resp = self._request(sess, "GET", LOGIN_PAGE_URL, timeout=timeout_pair, allow_redirects=True)
+            return sess, resp
+
+        pool = ThreadPoolExecutor(max_workers=2)
+        futs = [pool.submit(_probe), pool.submit(_probe)]
+        winner = None
+        try:
+            for fut in as_completed(futs, timeout=sum(timeout_pair) + 1.0):
+                try:
+                    sess, resp = fut.result()
+                    if resp.status_code < 500:
+                        winner = (sess, resp)
+                        break
+                    sess.close()
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return winner
+
     def login(
         self,
         tc: str,
         password: str,
         other_device_policy: str = "ask",
         max_retries: int = 6,
+        peak_hour_mode: bool = True,
         progress_cb: Callable[[str], None] | None = None,
     ) -> LoginResult:
-        """Authenticate against wifi.gsb.gov.tr with fail-fast retry and max-device handling."""
+        """Authenticate against wifi.gsb.gov.tr with adaptive timeouts, ViewState bypass fallback, and max-device handling."""
         tc = (tc or "").strip()
         password = (password or "").strip()
         if not tc or not password:
@@ -699,32 +733,55 @@ class GSBPortalClient:
 
         kicked_already = False
         kick_cycles = 0
+        consecutive_get_timeouts = 0
+        total_attempts = max(1, max_retries)
 
-        for attempt in range(1, max(1, max_retries) + 1):
+        for attempt in range(1, total_attempts + 1):
+            # Adaptive connect/read timeout: fail-fast on early attempts, wider read window later
+            conn_t = 2.5 if attempt <= 2 else min(4.5, 2.5 + 0.5 * (attempt - 2))
+            read_t = 4.0 if attempt <= 2 else min(8.0, 4.0 + 1.0 * (attempt - 2))
+            timeout_pair = (conn_t, read_t)
+
             session = self._new_session()
             try:
-                _prog(f"Portal bağlantısı kuruluyor (Deneme {attempt}/{max_retries})…")
-                get_resp = self._request(session, "GET", LOGIN_PAGE_URL, timeout=4.5, allow_redirects=True)
+                view_state = ""
+                skip_get_login = peak_hour_mode and consecutive_get_timeouts >= 2
 
-                # If already authenticated on this device, GET /login.html or / may already show index
-                if not page_has_login_form(get_resp.text):
-                    parsed = parse_index_page(get_resp.text)
-                    if parsed.authenticated:
+                if not skip_get_login:
+                    _prog(f"Portal kapısı açılıyor (Deneme {attempt}/{total_attempts})…")
+                    if peak_hour_mode and attempt >= 2:
+                        raced = self._fetch_login_page_race(timeout_pair)
+                        if raced is not None:
+                            session.close()
+                            session, get_resp = raced
+                        else:
+                            raise requests.exceptions.Timeout("Race GET timed out")
+                    else:
+                        get_resp = self._request(session, "GET", LOGIN_PAGE_URL, timeout=timeout_pair, allow_redirects=True)
+
+                    consecutive_get_timeouts = 0
+
+                    if not page_has_login_form(get_resp.text):
+                        parsed = parse_index_page(get_resp.text)
+                        if parsed.authenticated:
+                            return LoginResult(
+                                status="already_connected",
+                                message="GSB Wi-Fi oturumunuz zaten aktif.",
+                                attempts=attempt,
+                                portal_status=parsed,
+                            )
+
+                    if page_has_captcha(get_resp.text):
                         return LoginResult(
-                            status="already_connected",
-                            message="GSB Wi-Fi oturumunuz zaten aktif.",
+                            status="captcha_required",
+                            message="GSB portalı güvenlik doğrulaması (CAPTCHA) istedi. Lütfen tarayıcıdan tamamlayın.",
                             attempts=attempt,
-                            portal_status=parsed,
                         )
 
-                if page_has_captcha(get_resp.text):
-                    return LoginResult(
-                        status="captcha_required",
-                        message="GSB portalı güvenlik doğrulaması (CAPTCHA) istedi. Lütfen tarayıcıdan tamamlayın.",
-                        attempts=attempt,
-                    )
+                    view_state = extract_view_state(get_resp.text)
+                else:
+                    _prog(f"Yoğun saat doğrudan giriş deneniyor (Deneme {attempt}/{total_attempts})…")
 
-                view_state = extract_view_state(get_resp.text)
                 payload = {
                     "j_username": tc,
                     "j_password": password,
@@ -733,14 +790,14 @@ class GSBPortalClient:
                 if view_state:
                     payload["javax.faces.ViewState"] = view_state
 
-                _prog(f"Kimlik doğrulama gönderiliyor (Deneme {attempt}/{max_retries})…")
+                _prog(f"Kimlik doğrulama gönderiliyor (Deneme {attempt}/{total_attempts})…")
                 post_resp = self._request(
                     session,
                     "POST",
                     LOGIN_POST_URL,
                     data=payload,
                     allow_redirects=False,
-                    timeout=5.0,
+                    timeout=timeout_pair,
                     headers={
                         "Content-Type": "application/x-www-form-urlencoded",
                         "Referer": LOGIN_PAGE_URL,
@@ -886,20 +943,20 @@ class GSBPortalClient:
                     self._log("warn", f"Deneme {attempt}: Portal login ekranına geri döndü.")
 
             except requests.exceptions.Timeout:
-                self._log("warn", f"Deneme {attempt}/{max_retries}: Portal yanıt vermedi (zaman aşımı).")
+                consecutive_get_timeouts += 1
+                self._log("warn", f"Deneme {attempt}/{total_attempts}: Sunucu yoğun (zaman aşımı).")
             except requests.RequestException as exc:
-                self._log("warn", f"Deneme {attempt}/{max_retries}: Ağ hatası ({exc.__class__.__name__}).")
-                if attempt >= 2:
-                    # Check if portal is totally unreachable
-                    pass
+                self._log("warn", f"Deneme {attempt}/{total_attempts}: Ağ hatası ({exc.__class__.__name__}).")
 
-            if attempt < max_retries:
-                time.sleep(min(0.45 * attempt, 2.0))
+            if attempt < total_attempts:
+                # Jittered backoff avoids synchronized collisions during peak hours
+                base_wait = min(0.35 * (1.35 ** (attempt - 1)), 2.4)
+                time.sleep(base_wait + random.uniform(0.05, 0.28))
 
         return LoginResult(
             status="unreachable",
-            message=f"{max_retries} denemede GSB portalından giriş onayı alınamadı.",
-            attempts=max_retries,
+            message=f"{total_attempts} denemede GSB portalından giriş onayı alınamadı.",
+            attempts=total_attempts,
         )
 
     def complete_kick_and_login(

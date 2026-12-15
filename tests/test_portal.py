@@ -226,12 +226,19 @@ SSID 1 : GSBWIFI
 
     def test_dns_validation_and_packet(self) -> None:
         from core.dns_manager import _build_dns_query_packet, _validate_ipv4
+        from core.network import decode_win_bytes, humanize_win_error
 
         self.assertEqual(_validate_ipv4("1.1.1.1"), "1.1.1.1")
         self.assertIsNone(_validate_ipv4("999.1.1.1"))
         pkt = _build_dns_query_packet("wifi.gsb.gov.tr")
         self.assertGreater(len(pkt), 20)
         self.assertIn(b"gsb", pkt)
+
+        tr_msg = "Bu işlem için yükseltme gerekiyor."
+        self.assertEqual(decode_win_bytes(tr_msg.encode("cp1254")), tr_msg)
+        self.assertEqual(decode_win_bytes(tr_msg.encode("cp857")), tr_msg)
+        self.assertIn("Yönetici İzni (UAC)", humanize_win_error(tr_msg))
+        self.assertIn("Yönetici İzni (UAC)", humanize_win_error("The requested operation requires elevation."))
 
     def test_no_edevlet_in_ui(self) -> None:
         ui_dir = Path(__file__).resolve().parent.parent / "ui"

@@ -416,8 +416,21 @@
     if (!dns) return;
     $("#dns-iface").textContent = dns.interface || "Wi-Fi";
     const modeMap = { dhcp: "Otomatik (DHCP)", static: "Statik (Özel)", unknown: "Bilinmiyor" };
-    $("#dns-mode").textContent = modeMap[dns.mode] || dns.mode;
+    const adminTag = dns.is_admin ? "Yönetici Açık" : "Standart (UAC İster)";
+    $("#dns-mode").textContent = `${modeMap[dns.mode] || dns.mode} • ${adminTag}`;
     $("#dns-servers").textContent = dns.servers && dns.servers.length ? dns.servers.join(", ") : "DHCP Varsayılanı";
+    if (dns.system_gsb_ip) {
+      $("#dns-gsb-ip").textContent = `${dns.system_gsb_ip} (Çözümlendi)`;
+    } else if (!dnsBenchmarkMap._tested) {
+      $("#dns-gsb-ip").textContent = "Çözümlenemedi (DNS engeli olabilir)";
+    }
+
+    $("#btn-relaunch-admin").classList.toggle("hidden", Boolean(dns.is_admin));
+    const masterToggle = $("#dns-master-toggle");
+    if (masterToggle) masterToggle.checked = Boolean(dns.custom_dns_on);
+    $("#dns-master-desc").textContent = dns.custom_dns_on
+      ? `Özel DNS açık (${(dns.servers || []).join(", ") || "Statik"}). Kotayı görmek için kapatabilirsiniz.`
+      : "Özel DNS kapalı (Otomatik / Yurt DNS). GSB portalı ve kota için önerilen mod.";
 
     const grid = $("#dns-presets-grid");
     const presets = dns.presets || [];
@@ -426,6 +439,9 @@
         const isActive = dns.preset_id === p.id;
         const bm = dnsBenchmarkMap[p.id];
         const msTxt = bm ? (bm.reachable ? `${bm.latency_ms} ms` : "Yanıt yok") : p.tag;
+        const gsbNote = bm && p.id !== "dhcp"
+          ? `<span class="muted" style="font-size:11px">GSB Portal: ${bm.gsb_resolved ? "Çözümlüyor" : "Çözümlemiyor"}</span>`
+          : `<span class="muted">${isActive ? "Şu an aktif" : ""}</span>`;
         return `
           <article class="dns-preset-card ${isActive ? "active" : ""}">
             <div class="dns-preset-head">
@@ -435,7 +451,7 @@
             <div class="dns-ip-line">${p.primary ? `${p.primary} / ${p.secondary}` : "Yurt / Modem Otomatik DNS"}</div>
             <div class="dns-desc">${escapeHtml(p.desc)}</div>
             <div class="dns-foot">
-              <span class="muted">${isActive ? "Şu an aktif" : ""}</span>
+              ${gsbNote}
               <button type="button" class="${isActive ? "secondary-btn" : "primary-btn"} sm" data-dns-preset="${p.id}">
                 ${isActive ? "Tekrar Uygula" : "Uygula"}
               </button>
@@ -454,6 +470,30 @@
     });
   }
 
+  $("#dns-master-toggle").addEventListener("change", async (e) => {
+    if (!api()) return;
+    const enable = e.target.checked;
+    const res = await api().toggle_custom_dns(enable);
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "warn");
+    if (res && res.dns) renderDnsView(res.dns);
+  });
+
+  async function runSeeQuotaDisableDns() {
+    if (!api()) return;
+    showToast("Özel DNS kapatılıyor ve GSB kotası sorgulanıyor…", "info");
+    const res = await api().see_quota_disable_dns();
+    if (res && res.message) showToast(res.message, res.ok ? "success" : "warn", 6000);
+  }
+  $("#btn-portal-see-quota").addEventListener("click", runSeeQuotaDisableDns);
+  $("#btn-simple-see-quota").addEventListener("click", runSeeQuotaDisableDns);
+  $("#btn-dns-see-quota").addEventListener("click", runSeeQuotaDisableDns);
+
+  $("#btn-relaunch-admin").addEventListener("click", async () => {
+    if (!api()) return;
+    const res = await api().request_admin_relaunch();
+    if (res && res.message) showToast(res.message, res.ok ? "info" : "warn");
+  });
+
   $("#btn-benchmark-dns").addEventListener("click", async () => {
     if (!api()) return;
     const btn = $("#btn-benchmark-dns");
@@ -461,7 +501,7 @@
     btn.textContent = "Ölçülüyor…";
     try {
       const res = await api().benchmark_dns();
-      dnsBenchmarkMap = {};
+      dnsBenchmarkMap = { _tested: true };
       (res.results || []).forEach((r) => { dnsBenchmarkMap[r.id] = r; });
       $("#dns-gsb-ip").textContent = res.system_gsb_ip || "Çözümlenemedi";
       if (currentState?.dns) renderDnsView(currentState.dns);
@@ -712,6 +752,16 @@
     $("#btn-simple-disconnect").classList.toggle("hidden", !showDisc || Boolean(st.busy));
 
     renderHints(st.portal_hints || []);
+
+    const showDnsCallout = Boolean(st.dns_blocks_quota) && !st.busy;
+    $("#portal-dns-callout").classList.toggle("hidden", !showDnsCallout);
+    $("#simple-dns-callout").classList.toggle("hidden", !showDnsCallout);
+    if (showDnsCallout && st.dns) {
+      const svrs = (st.dns.servers || []).join(", ");
+      $("#portal-dns-callout-desc").textContent = svrs
+        ? `Aktif DNS (${svrs}) wifi.gsb.gov.tr adresini çözümleyemiyor. Kapatıp kotayı getirebilirsiniz.`
+        : "wifi.gsb.gov.tr DNS üzerinden çözümlenemedi. Otomatik DNS yenilemeyi deneyebilirsiniz.";
+    }
 
     $("#meta-owner").textContent = portal.owner_name || "—";
     $("#meta-session-time").textContent = isAuthenticated ? fmtDuration(sessionTimerBase) : "—";

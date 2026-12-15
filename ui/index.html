@@ -133,6 +133,15 @@
               <ul id="simple-hints-list"></ul>
             </details>
 
+            <!-- DNS -> Quota recovery bar (shown when DNS blocks portal/quota) -->
+            <div class="dns-quota-callout hidden" id="simple-dns-callout">
+              <div>
+                <strong>Kota DNS yüzünden görünmüyor olabilir</strong>
+                <span class="muted">Özel DNS kapatılıp yurt DNS'ine geçilerek kotanız getirilebilir.</span>
+              </div>
+              <button type="button" class="secondary-btn sm" id="btn-simple-see-quota">DNS'i Kapat ve Kotayı Gör</button>
+            </div>
+
             <!-- Simple Quota Bar -->
             <div class="simple-quota-box">
               <div class="simple-quota-head">
@@ -225,6 +234,14 @@
                 <ul id="portal-hints-list"></ul>
               </details>
 
+              <div class="dns-quota-callout hidden" id="portal-dns-callout">
+                <div>
+                  <strong>Kota / Portal DNS nedeniyle gizlenmiş olabilir</strong>
+                  <span class="muted" id="portal-dns-callout-desc">Aktif DNS wifi.gsb.gov.tr adresini çözümleyemiyor.</span>
+                </div>
+                <button type="button" class="secondary-btn sm" id="btn-portal-see-quota">DNS'i Kapat ve Kotayı Gör</button>
+              </div>
+
               <div class="hero-meta-grid">
                 <div class="meta-chip">
                   <span class="meta-lbl">KULLANICI</span>
@@ -266,6 +283,10 @@
                 <button type="button" class="seg-btn" data-policy="auto">Otomatik At</button>
                 <button type="button" class="seg-btn" data-policy="never">Bildir</button>
               </div>
+            </div>
+            <div class="strip-group">
+              <span class="strip-lbl">YOĞUN SAAT</span>
+              <label class="switch small" title="Akşam yoğunluğunda paralel kapı açma ve ViewState atlama"><input type="checkbox" data-setting="peak_hour_mode" /><span class="slider"></span></label>
             </div>
             <div class="strip-group">
               <span class="strip-lbl">OTOMATİK ÇIKIŞ</span>
@@ -449,12 +470,24 @@
               </div>
               <div class="radar-stage">
                 <svg id="radar-svg" viewBox="-120 -120 240 240" aria-label="Modem sinyal radarı">
+                  <defs>
+                    <linearGradient id="radar-beam-grad" x1="0" y1="0" x2="1" y2="0">
+                      <stop offset="0%" stop-color="var(--accent-olive)" stop-opacity="0"/>
+                      <stop offset="100%" stop-color="var(--accent-olive)" stop-opacity="0.28"/>
+                    </linearGradient>
+                  </defs>
                   <!-- Concentric signal range rings -->
                   <circle cx="0" cy="0" r="102" class="radar-ring" />
                   <circle cx="0" cy="0" r="68" class="radar-ring" />
                   <circle cx="0" cy="0" r="34" class="radar-ring" />
                   <line x1="-108" y1="0" x2="108" y2="0" class="radar-axis" />
                   <line x1="0" y1="-108" x2="0" y2="108" class="radar-axis" />
+                  <!-- Subtle Pulse Ring & Sweep Arm -->
+                  <circle cx="0" cy="0" r="18" class="radar-pulse-wave" />
+                  <g class="radar-sweep-arm">
+                    <path d="M 0,0 L 0,-102 A 102,102 0 0,1 60,-82 Z" fill="url(#radar-beam-grad)" />
+                    <line x1="0" y1="0" x2="0" y2="-102" stroke="var(--accent-olive)" stroke-width="1.2" opacity="0.65" />
+                  </g>
                   <text x="4" y="-36" class="radar-lbl">Yakın</text>
                   <text x="4" y="-70" class="radar-lbl">Orta</text>
                   <text x="4" y="-104" class="radar-lbl">Uzak</text>
@@ -496,11 +529,26 @@
           <div class="section-header">
             <div>
               <h2>DNS Yönetimi & Ağ Teşhisi</h2>
-              <p class="muted">Aktif Wi-Fi kartınızın DNS sunucularını ölçüp tek tıkla değiştirebilirsiniz. Değişiklik sırasında Windows yönetici izni (UAC) ister.</p>
+              <p class="muted">DNS değişimi Windows Yönetici İzni (UAC) gerektirir; izin penceresini onaylayarak tek tıkla değiştirebilirsiniz.</p>
             </div>
             <div class="btn-row">
+              <button type="button" class="secondary-btn hidden" id="btn-relaunch-admin">Yönetici Olarak Aç</button>
               <button type="button" class="secondary-btn" id="btn-flush-dns">DNS Önbelleğini Temizle</button>
               <button type="button" class="primary-btn" id="btn-benchmark-dns">DNS Hız Testi Yap</button>
+            </div>
+          </div>
+
+          <!-- Master DNS On/Off Toggle Bar -->
+          <div class="panel dns-toggle-bar">
+            <div class="dns-toggle-info">
+              <div>
+                <strong>Özel DNS Kullan (Kapa / Aç)</strong>
+                <span class="muted" id="dns-master-desc">Kapalı olduğunda özel DNS kullanılmaz (Otomatik / Yurt DNS) — GSB kotasını görmek için kapalı tutun.</span>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="secondary-btn sm" id="btn-dns-see-quota">DNS'i Kapat ve Kotayı Gör</button>
+              <label class="switch" aria-label="Özel DNS aç/kapat"><input type="checkbox" id="dns-master-toggle" /><span class="slider"></span></label>
             </div>
           </div>
 
@@ -512,7 +560,7 @@
                 <span class="meta-val" id="dns-iface">Wi-Fi</span>
               </div>
               <div class="meta-chip">
-                <span class="meta-lbl">MOD</span>
+                <span class="meta-lbl">MOD / YÖNETİCİ İZNİ</span>
                 <span class="meta-val" id="dns-mode">—</span>
               </div>
               <div class="meta-chip">
@@ -524,7 +572,7 @@
                 <span class="meta-val mono" id="dns-gsb-ip">Test edilmedi</span>
               </div>
             </div>
-            <p class="dns-tip">Not: Özel DNS kullanırken <code>wifi.gsb.gov.tr</code> giriş ekranı açılmazsa tek tıkla <strong>Otomatik (DHCP)</strong> profiline dönebilirsiniz.</p>
+            <p class="dns-tip">Not: Özel DNS (1.1.1.1 / 8.8.8.8 vb.) açıkken <code>wifi.gsb.gov.tr</code> çözümlenmeyebilir ve kota sayfası açılmaz. Yukarıdan özel DNS'i kapatıp kotayı yenileyebilirsiniz.</p>
           </div>
 
           <div class="dns-presets-grid" id="dns-presets-grid"></div>
@@ -685,6 +733,13 @@
                       <span>Portal girişini engelliyorsa geçici kapatıp sonra açar.</span>
                     </div>
                     <label class="switch"><input type="checkbox" data-setting="pause_warp_for_login" /><span class="slider"></span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <strong>Yoğun Saat Modu (Akşam Optimizasyonu)</strong>
+                      <span>Çift kapı yarışı, uyarlanabilir zaman aşımı ve ViewState atlama ile yoğun saatlerde bağlanma şansını artırır.</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" data-setting="peak_hour_mode" /><span class="slider"></span></label>
                   </div>
                   <div class="setting-row">
                     <div>

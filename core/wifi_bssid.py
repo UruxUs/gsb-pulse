@@ -11,7 +11,7 @@ import subprocess
 import time
 from typing import Any
 
-from core.network import connect_to_wifi, get_wifi_info
+from core.network import connect_to_wifi, decode_win_bytes, get_wifi_info, humanize_win_error
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
@@ -136,10 +136,11 @@ def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool
     try:
         res = subprocess.run(
             ["netsh", "wlan", "show", "profiles"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=5, creationflags=CREATE_NO_WINDOW,
+            capture_output=True,
+            timeout=5,
+            creationflags=CREATE_NO_WINDOW,
         )
-        profiles_out = res.stdout or ""
+        profiles_out = decode_win_bytes(res.stdout)
     except Exception:
         profiles_out = ""
 
@@ -398,12 +399,13 @@ def scan_access_points(active_scan: bool = True) -> dict[str, Any]:
     try:
         res = subprocess.run(
             ["netsh", "wlan", "show", "networks", "mode=bssid"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=8, creationflags=CREATE_NO_WINDOW,
+            capture_output=True,
+            timeout=8,
+            creationflags=CREATE_NO_WINDOW,
         )
-        raw = res.stdout or ""
+        raw = decode_win_bytes(res.stdout)
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "aps": [], "gsb_count": 0, "current_bssid": ""}
+        return {"ok": False, "error": humanize_win_error(str(exc)), "aps": [], "gsb_count": 0, "current_bssid": ""}
 
     aps = parse_netsh_bssid_output(raw, current_bssid=wifi.get("bssid", ""))
     gsb_aps = [a for a in aps if a["is_gsb"]]

@@ -22,16 +22,36 @@ CONNECTIVITY_PROBES = [
 ]
 
 
+def decode_win_bytes(raw: bytes | None) -> str:
+    """Decode Windows console/CLI bytes cleanly without Turkish mojibake."""
+    if not raw:
+        return ""
+    for enc in ("utf-8", "cp1254", "cp857", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def humanize_win_error(text: str) -> str:
+    """Translate cryptic Windows CLI phrases (e.g. 'elevation') into clear Turkish."""
+    low = (text or "").lower()
+    if "elevation" in low or "yükseltme gerekiyor" in low or "yukseltme gerekiyor" in low or "access is denied" in low or "erişim engellendi" in low:
+        return "Bu işlem için Windows Yönetici İzni (UAC) gerekiyor."
+    return (text or "").strip()
+
+
 def _run_hidden(cmd: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    proc = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
+    proc.stdout = decode_win_bytes(proc.stdout)  # type: ignore[assignment]
+    proc.stderr = decode_win_bytes(proc.stderr)  # type: ignore[assignment]
+    return proc
 
 
 def get_wifi_info() -> dict[str, Any]:
@@ -131,7 +151,7 @@ def connect_to_wifi(ssid: str = "GSBWIFI", timeout_sec: int = 18) -> tuple[bool,
             with tempfile.NamedTemporaryFile(mode="w", suffix=".xml", delete=False, encoding="utf-8") as f:
                 f.write(profile_xml)
                 tmp_path = f.name
-            _run_hidden(["netsh", "wlan", "add", "profile", f"filename={tmp_path}"], timeout=5)
+            _run_hidden(["netsh", "wlan", "add", "profile", f"filename={tmp_path}", "user=current"], timeout=5)
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
@@ -141,7 +161,7 @@ def connect_to_wifi(ssid: str = "GSBWIFI", timeout_sec: int = 18) -> tuple[bool,
 
     res = _run_hidden(["netsh", "wlan", "connect", f"name={ssid}"], timeout=6)
     if res.returncode != 0:
-        err = (res.stderr or res.stdout or "").strip()
+        err = humanize_win_error((res.stderr or res.stdout or "").strip())
         return False, f"Wi-Fi bağlantı komutu başarısız: {err or 'Ağ bulunamadı'}"
 
     deadline = time.time() + timeout_sec

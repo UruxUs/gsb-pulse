@@ -95,6 +95,19 @@ class DesktopAPI:
     def apply_dns_preset(self, preset_id: str) -> dict[str, Any]:
         return self.engine.apply_dns_preset(preset_id=preset_id)
 
+    def toggle_custom_dns(self, enable: bool) -> dict[str, Any]:
+        return self.engine.toggle_custom_dns(enable=enable)
+
+    def see_quota_disable_dns(self) -> dict[str, Any]:
+        return self.engine.see_quota_disable_dns()
+
+    def request_admin_relaunch(self) -> dict[str, Any]:
+        res = self.engine.request_admin_relaunch()
+        if res.get("ok"):
+            # Release single-instance mutex cleanly before elevated instance starts
+            threading.Timer(0.4, lambda: os._exit(0)).start()
+        return res
+
     def apply_custom_dns(self, primary: str, secondary: str = "") -> dict[str, Any]:
         return self.engine.apply_custom_dns(primary=primary, secondary=secondary)
 

@@ -8,6 +8,8 @@ import time
 from typing import Any
 
 
+from core.network import decode_win_bytes, humanize_win_error
+
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
@@ -28,13 +30,12 @@ def _run_warp(args: list[str], timeout: int = 8) -> tuple[int, str, str]:
         res = subprocess.run(
             [exe, *args],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
             creationflags=CREATE_NO_WINDOW,
         )
-        return res.returncode, (res.stdout or "").strip(), (res.stderr or "").strip()
+        out = decode_win_bytes(res.stdout).strip()
+        err = humanize_win_error(decode_win_bytes(res.stderr).strip())
+        return res.returncode, out, err
     except Exception as exc:
         return -1, "", str(exc)
 

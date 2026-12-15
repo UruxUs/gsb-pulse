@@ -1,4 +1,4 @@
-"""Windows DNS inspector, live UDP DNS latency benchmark, preset/custom DNS switcher (UAC-aware), and Flush DNS."""
+"""Windows DNS inspector, accurate UDP DNS probe, preset/custom DNS toggle (UAC-aware), and Flush DNS."""
 
 from __future__ import annotations
 
@@ -9,8 +9,11 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import time
 from typing import Any
+
+from core.network import decode_win_bytes, humanize_win_error
 
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -18,8 +21,8 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 DNS_PRESETS: list[dict[str, Any]] = [
     {
         "id": "dhcp",
-        "name": "Otomatik (DHCP)",
-        "desc": "Yurt / modem DNS'i — GSB portal girişi için en uyumlu seçenek",
+        "name": "Otomatik (DNS Kapat / Yurt DNS)",
+        "desc": "Özel DNS kullanmaz, ağın kendi DNS'ini alır. GSB portalı ve kota ekranı için en uyumlu moddur.",
         "primary": "",
         "secondary": "",
         "tag": "Portal Dostu",
@@ -66,17 +69,25 @@ DNS_PRESETS: list[dict[str, Any]] = [
     },
 ]
 
+KNOWN_PUBLIC_DNS = {
+    "1.1.1.1", "1.0.0.1",
+    "8.8.8.8", "8.8.4.4",
+    "9.9.9.9", "149.112.112.112",
+    "94.140.14.14", "94.140.15.15",
+    "208.67.222.222", "208.67.220.220",
+}
+
 
 def _run_hidden(cmd: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    proc = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
+    proc.stdout = decode_win_bytes(proc.stdout)  # type: ignore[assignment]
+    proc.stderr = decode_win_bytes(proc.stderr)  # type: ignore[assignment]
+    return proc
 
 
 def is_admin() -> bool:
@@ -84,6 +95,22 @@ def is_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def relaunch_as_admin() -> tuple[bool, str]:
+    """Prompt Windows UAC to restart GSB Pulse with Administrator privileges."""
+    if is_admin():
+        return True, "Uygulama zaten yönetici izniyle çalışıyor."
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+        params = ""
+    else:
+        exe = sys.executable
+        params = f'"{os.path.abspath(sys.argv[0])}"'
+    rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+    if rc <= 32:
+        return False, "Yönetici izni (UAC) onaylanmadı."
+    return True, "Yönetici izniyle yeniden başlatılıyor…"
 
 
 def get_wifi_interface_name() -> str:
@@ -98,8 +125,15 @@ def get_wifi_interface_name() -> str:
     return "Wi-Fi"
 
 
+def resolve_system_gsb_ip() -> str:
+    try:
+        return socket.gethostbyname("wifi.gsb.gov.tr")
+    except OSError:
+        return ""
+
+
 def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
-    """Read current IPv4 DNS servers and mode (DHCP vs Static) for the Wi-Fi adapter."""
+    """Read current IPv4 DNS servers, DHCP/Static mode, and wifi.gsb.gov.tr resolution status."""
     iface = interface_name or get_wifi_interface_name()
     mode = "unknown"
     servers: list[str] = []
@@ -115,7 +149,6 @@ def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Match against preset
     matched_preset = "custom"
     if mode == "dhcp":
         matched_preset = "dhcp"
@@ -126,11 +159,16 @@ def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
                 matched_preset = preset["id"]
                 break
 
+    using_public_dns = any(s in KNOWN_PUBLIC_DNS for s in servers)
+    custom_dns_on = (mode == "static") or using_public_dns
+
     return {
         "interface": iface,
         "mode": mode,
         "servers": servers,
         "preset_id": matched_preset,
+        "custom_dns_on": custom_dns_on,
+        "using_public_dns": using_public_dns,
         "is_admin": is_admin(),
         "presets": DNS_PRESETS,
     }
@@ -138,19 +176,20 @@ def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
 
 def _build_dns_query_packet(domain: str) -> bytes:
     tx_id = os.urandom(2)
-    flags = b"\x01\x00"  # Standard query, recursion desired
+    flags = b"\x01\x00"
     counts = struct.pack(">HHHH", 1, 0, 0, 0)
     qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in domain.split(".")) + b"\x00"
-    qtype_qclass = struct.pack(">HH", 1, 1)  # A, IN
+    qtype_qclass = struct.pack(">HH", 1, 1)
     return tx_id + flags + counts + qname + qtype_qclass
 
 
-def measure_dns_latency(server_ip: str, domain: str = "cloudflare.com", timeout: float = 1.6) -> int | None:
-    """Measure real UDP port 53 DNS query response time in milliseconds."""
+def measure_dns_query(server_ip: str, domain: str = "cloudflare.com", timeout: float = 1.6) -> dict[str, Any]:
+    """Query a DNS server over UDP:53 and return latency + whether domain actually resolved (RCODE=0 & answers>0)."""
     try:
         ipaddress.IPv4Address(server_ip)
     except ValueError:
-        return None
+        return {"latency_ms": None, "resolved": False, "rcode": -1}
+
     pkt = _build_dns_query_packet(domain)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
@@ -158,49 +197,54 @@ def measure_dns_latency(server_ip: str, domain: str = "cloudflare.com", timeout:
         t0 = time.perf_counter()
         sock.sendto(pkt, (server_ip, 53))
         data, _ = sock.recvfrom(512)
-        dt = int(round((time.perf_counter() - t0) * 1000))
+        dt = max(1, int(round((time.perf_counter() - t0) * 1000)))
         if len(data) >= 12 and data[:2] == pkt[:2]:
-            return max(1, dt)
-        return None
+            flags, _, an_count = struct.unpack(">HHH", data[2:8])
+            rcode = flags & 0x0F
+            return {
+                "latency_ms": dt,
+                "resolved": (rcode == 0 and an_count > 0),
+                "rcode": rcode,
+            }
+        return {"latency_ms": None, "resolved": False, "rcode": -1}
     except OSError:
-        return None
+        return {"latency_ms": None, "resolved": False, "rcode": -1}
     finally:
         sock.close()
 
 
+def measure_dns_latency(server_ip: str, domain: str = "cloudflare.com", timeout: float = 1.6) -> int | None:
+    res = measure_dns_query(server_ip, domain=domain, timeout=timeout)
+    return res["latency_ms"]
+
+
 def benchmark_dns_presets() -> dict[str, Any]:
-    """Benchmark all preset DNS servers + check wifi.gsb.gov.tr resolution."""
+    """Benchmark all preset DNS servers and test real wifi.gsb.gov.tr resolution."""
     results: list[dict[str, Any]] = []
     for preset in DNS_PRESETS:
         ip = preset["primary"]
         if not ip:
             continue
-        ms = measure_dns_latency(ip, domain="cloudflare.com", timeout=1.5)
-        gsb_ms = measure_dns_latency(ip, domain="wifi.gsb.gov.tr", timeout=1.5)
+        q_pub = measure_dns_query(ip, domain="cloudflare.com", timeout=1.5)
+        q_gsb = measure_dns_query(ip, domain="wifi.gsb.gov.tr", timeout=1.5)
         results.append({
             "id": preset["id"],
             "name": preset["name"],
             "primary": ip,
-            "latency_ms": ms,
-            "gsb_resolve_ms": gsb_ms,
-            "reachable": ms is not None,
+            "latency_ms": q_pub["latency_ms"],
+            "gsb_resolved": q_gsb["resolved"],
+            "gsb_resolve_ms": q_gsb["latency_ms"] if q_gsb["resolved"] else None,
+            "reachable": q_pub["latency_ms"] is not None,
         })
 
     reachable = [r for r in results if r["reachable"]]
     reachable.sort(key=lambda r: r["latency_ms"])
     fastest = reachable[0] if reachable else None
 
-    # Check system resolver for wifi.gsb.gov.tr
-    sys_gsb_ip = ""
-    try:
-        sys_gsb_ip = socket.gethostbyname("wifi.gsb.gov.tr")
-    except OSError:
-        pass
-
     return {
         "results": results,
         "fastest": fastest,
-        "system_gsb_ip": sys_gsb_ip,
+        "system_gsb_ip": resolve_system_gsb_ip(),
     }
 
 
@@ -209,7 +253,7 @@ def flush_dns_cache() -> tuple[bool, str]:
         res = _run_hidden(["ipconfig", "/flushdns"], timeout=6)
         if res.returncode == 0:
             return True, "Windows DNS önbelleği temizlendi."
-        return False, (res.stderr or res.stdout or "DNS temizlenemedi.").strip()
+        return False, humanize_win_error((res.stderr or res.stdout or "DNS temizlenemedi.").strip())
     except Exception as exc:
         return False, f"DNS temizleme hatası: {exc}"
 
@@ -225,12 +269,13 @@ def _validate_ipv4(addr: str) -> str | None:
 
 
 def _run_elevated_netsh(commands: list[str]) -> tuple[bool, str]:
-    """Run one or more netsh commands elevated (directly if admin, else single UAC prompt)."""
+    """Run netsh commands elevated (directly if admin, else single Windows UAC prompt)."""
     if is_admin():
         for cmd in commands:
             res = _run_hidden(["cmd", "/c", cmd], timeout=8)
             if res.returncode != 0:
-                return False, (res.stderr or res.stdout or "Komut başarısız oldu.").strip()
+                raw_err = (res.stderr or res.stdout or "Komut başarısız oldu.").strip()
+                return False, humanize_win_error(raw_err)
         return True, "DNS ayarları güncellendi."
 
     joined = " & ".join(commands) + " & ipconfig /flushdns"
@@ -243,13 +288,13 @@ def _run_elevated_netsh(commands: list[str]) -> tuple[bool, str]:
         0,  # SW_HIDE
     )
     if rc <= 32:
-        return False, "Yönetici izni (UAC) onaylanmadığı için DNS değiştirilemedi."
-    time.sleep(1.5)
-    return True, "DNS değişikliği yönetici izniyle uygulandı."
+        return False, "Windows Yönetici İzni (UAC) onaylanmadığı için DNS değiştirilemedi."
+    time.sleep(1.6)
+    return True, "DNS değişikliği Windows Yönetici İzni (UAC) ile uygulandı."
 
 
 def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interface_name: str | None = None) -> tuple[bool, str]:
-    """Switch Wi-Fi DNS to DHCP or static primary/secondary IPv4 addresses."""
+    """Switch Wi-Fi DNS to Automatic (DHCP / Disable Custom DNS) or static IPv4 servers."""
     iface = interface_name or get_wifi_interface_name()
     safe_iface = iface.replace('"', "")
 
@@ -257,7 +302,7 @@ def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interf
         ok, msg = _run_elevated_netsh([f'netsh interface ip set dns name="{safe_iface}" source=dhcp'])
         if ok:
             flush_dns_cache()
-            return True, f"'{safe_iface}' DNS ayarı Otomatik (DHCP) yapıldı."
+            return True, f"'{safe_iface}' için özel DNS kapatıldı (Otomatik / Yurt DNS aktif)."
         return False, msg
 
     p1 = _validate_ipv4(primary)
