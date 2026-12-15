@@ -1,0 +1,21 @@
+# Python & Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+
+# Logs & temporary files
+*.log
+run_out.txt
+run_err.txt
+
+# Local user configs / secrets (never commit!)
+config.ini
+config.json
+quota_history.json
+*.env

@@ -1,0 +1,196 @@
+"""Comprehensive unit tests for GSB Pulse portal parser, max-device kick flow, and DPAPI vault."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import MagicMock
+
+import requests
+
+from core.portal import (
+    GSBPortalClient,
+    find_end_session_params,
+    looks_like_max_device,
+    page_has_captcha,
+    parse_duration_seconds,
+    parse_index_page,
+    parse_max_device_form,
+)
+from core.vault import Vault, dpapi_decrypt, dpapi_encrypt, mask_tc
+
+
+SAMPLE_EN_INDEX = """<?xml version='1.0' encoding='UTF-8' ?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<span class="myinfo">TEST KULLANICI</span>
+<form id="mainPanel:kota" method="post" action="/index.html">
+<table>
+  <tr><td>Session Time:</td><td>0 Day 1 h 12 m 5 s</td></tr>
+  <tr><td>Login Time:</td><td>16/12/2026 00:23:35</td></tr>
+</table>
+<table>
+  <tr><td>Package Type:</td><td>Social Media</td></tr>
+  <tr><td>Total Quota (MB):</td><td>5120.0</td></tr>
+  <tr><td>Total Remaining Quota (MB):</td><td>4556.14</td></tr>
+  <tr><td>Start Date:</td><td>01.12.2026</td></tr>
+  <tr><td>Expiration Date:</td><td>31.12.2026</td></tr>
+  <tr><td>Remaining Quota Time:</td><td>15 Day 23 h 36 m 24 s</td></tr>
+</table>
+<table>
+  <tr><td>Package Type:</td><td>Total</td></tr>
+  <tr><td>Total Quota (MB):</td><td>32768.0</td></tr>
+  <tr><td>Total Remaining Quota (MB):</td><td>20581.72</td></tr>
+  <tr><td>Start Date:</td><td>01.12.2026</td></tr>
+  <tr><td>Expiration Date:</td><td>31.12.2026</td></tr>
+  <tr><td>Remaining Quota Time:</td><td>15 Day 23 h 36 m 24 s</td></tr>
+</table>
+<input type="hidden" name="javax.faces.ViewState" value="12345:67890" />
+</form>
+<form id="servisUpdateForm" name="servisUpdateForm" method="post" action="/index.html">
+  <button id="servisUpdateForm:j_idt127" name="servisUpdateForm:j_idt127" type="submit"><span>End Session</span></button>
+  <input type="hidden" name="javax.faces.ViewState" value="12345:67890" />
+</form>
+<span class="myinfosmall">4.0.5 - 2026-12-11T17:37:10Z</span>
+</body></html>
+"""
+
+SAMPLE_TR_INDEX = """
+<html><body>
+<span class="myinfo">AYSE YILMAZ</span>
+<form id="mainPanel:kota" method="post" action="/index.html">
+<table>
+  <tr><td>Oturum Süresi:</td><td>0 Gün 0 s 45 dk 10 sn</td></tr>
+  <tr><td>Giriş Zamanı:</td><td>16/12/2026 01:00:00</td></tr>
+</table>
+<table>
+  <tr><td>Paket Tipi:</td><td>Toplam</td></tr>
+  <tr><td>Toplam Kota (MB):</td><td>32.768,00</td></tr>
+  <tr><td>Toplam Kalan Kota (MB):</td><td>16.384,50</td></tr>
+  <tr><td>Başlangıç Tarihi:</td><td>01.12.2026</td></tr>
+  <tr><td>Sona Erme Tarihi:</td><td>31.12.2026</td></tr>
+  <tr><td>Kalan Kota Zamanı:</td><td>10 Gün 12 s 0 dk 0 sn</td></tr>
+</table>
+</form>
+<form id="servisUpdateForm" name="servisUpdateForm" method="post" action="/index.html">
+  <button id="servisUpdateForm:j_idt127" name="servisUpdateForm:j_idt127" type="submit"><span>Oturumu Sonlandır</span></button>
+  <input type="hidden" name="javax.faces.ViewState" value="TRSTATE:99" />
+</form>
+</body></html>
+"""
+
+SAMPLE_MAX_DEVICE = """
+<html><head><title>Maksimum Cihaz Hakkı Dolu</title></head>
+<body>
+<p>Maksimum giriş sayısına ulaştınız. Devam etmek için diğer oturumu sonlandırın.</p>
+<table><tr><td>Aktif Oturum IP: 10.22.4.18</td><td>Giriş: 16/12/2026 00:01</td></tr></table>
+<form id="maxForm" name="maxForm" method="post" action="/maksimumCihazHakkiDolu.html">
+  <input type="hidden" name="maxForm" value="maxForm" />
+  <input type="hidden" name="javax.faces.ViewState" value="KICK_VS_999" />
+  <button id="maxForm:j_idt45" name="maxForm:j_idt45" onclick="PrimeFaces.ab({s:'maxForm:j_idt45'});return false;">
+    <span>Sonlandır</span>
+  </button>
+</form>
+</body></html>
+"""
+
+SAMPLE_LOGIN_WITH_UNUSED_CAPTCHA_SCRIPT = """
+<html><head>
+<script src="/javax.faces.resource/captcha/captcha.js.html?ln=primefaces"></script>
+</head><body>
+<form name="f" action="/j_spring_security_check" method="POST">
+  <input type="text" name="j_username" />
+  <input type="password" name="j_password" />
+</form>
+</body></html>
+"""
+
+
+class TestGSBPulse(unittest.TestCase):
+    def test_parse_en_index(self) -> None:
+        st = parse_index_page(SAMPLE_EN_INDEX)
+        self.assertTrue(st.authenticated)
+        self.assertEqual(st.owner_name, "TEST KULLANICI")
+        self.assertEqual(st.session_seconds, 3600 + 12 * 60 + 5)
+        self.assertEqual(len(st.packages), 2)
+        primary = st.primary_package()
+        social = st.social_package()
+        self.assertIsNotNone(primary)
+        self.assertIsNotNone(social)
+        self.assertAlmostEqual(primary.total_mb, 32768.0)
+        self.assertAlmostEqual(primary.remaining_mb, 20581.72)
+        self.assertAlmostEqual(social.remaining_mb, 4556.14)
+        self.assertGreater(primary.daily_budget_mb, 1000.0)
+
+    def test_parse_tr_index(self) -> None:
+        st = parse_index_page(SAMPLE_TR_INDEX)
+        self.assertTrue(st.authenticated)
+        self.assertEqual(st.owner_name, "AYSE YILMAZ")
+        primary = st.primary_package()
+        self.assertAlmostEqual(primary.total_mb, 32768.0)
+        self.assertAlmostEqual(primary.remaining_mb, 16384.50)
+        self.assertAlmostEqual(primary.percent_remaining, 50.0, places=1)
+        params = find_end_session_params(SAMPLE_TR_INDEX)
+        self.assertIsNotNone(params)
+        self.assertEqual(params[2], "servisUpdateForm:j_idt127")
+        self.assertEqual(params[3], "TRSTATE:99")
+
+    def test_max_device_detection_and_form_parse(self) -> None:
+        self.assertTrue(looks_like_max_device(SAMPLE_MAX_DEVICE, "/maksimumCihazHakkiDolu.html"))
+        sess = requests.Session()
+        ctx = parse_max_device_form(sess, SAMPLE_MAX_DEVICE, "https://wifi.gsb.gov.tr/maksimumCihazHakkiDolu.html")
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx.source_id, "maxForm:j_idt45")
+        self.assertEqual(ctx.view_state, "KICK_VS_999")
+        self.assertIn("10.22.4.18", ctx.device_summary)
+
+    def test_captcha_script_not_false_positive(self) -> None:
+        self.assertFalse(page_has_captcha(SAMPLE_LOGIN_WITH_UNUSED_CAPTCHA_SCRIPT))
+        self.assertTrue(page_has_captcha("<html><body><div>Lütfen güvenlik kodu girin</div></body></html>"))
+
+    def test_duration_parser(self) -> None:
+        self.assertEqual(parse_duration_seconds("15 Day 23 h 36 m 24 s"), 15 * 86400 + 23 * 3600 + 36 * 60 + 24)
+        self.assertEqual(parse_duration_seconds("2 Gün 1 s 5 dk 10 sn"), 2 * 86400 + 3600 + 300 + 10)
+        self.assertEqual(parse_duration_seconds("15 gn 23 sa 23 dk 52 sn"), 15 * 86400 + 23 * 3600 + 23 * 60 + 52)
+
+    def test_dpapi_vault_roundtrip(self) -> None:
+        secret = "GizliSifre!2026"
+        enc = dpapi_encrypt(secret)
+        self.assertNotEqual(enc, secret)
+        self.assertEqual(dpapi_decrypt(enc), secret)
+        self.assertEqual(mask_tc("12345678901"), "123******01")
+
+        with tempfile.TemporaryDirectory() as td:
+            v = Vault(Path(td) / "cfg.json", Path(td) / "hist.json")
+            acc = v.add_account("Test Hesap", "12345678901", "Pass1234")
+            self.assertEqual(acc["tc_masked"], "123******01")
+            raw_json = (Path(td) / "cfg.json").read_text(encoding="utf-8")
+            self.assertNotIn("12345678901", raw_json)
+            self.assertNotIn("Pass1234", raw_json)
+            creds = v.get_account_credentials()
+            self.assertEqual(creds[1], "12345678901")
+            self.assertEqual(creds[2], "Pass1234")
+
+    def test_kick_policy_modes(self) -> None:
+        client = GSBPortalClient()
+        # Mock HTTP responses to verify ask / never / auto behavior cleanly
+        resp_login_get = MagicMock(status_code=200, url="https://wifi.gsb.gov.tr/login.html", text=SAMPLE_LOGIN_WITH_UNUSED_CAPTCHA_SCRIPT, headers={})
+        resp_post_max = MagicMock(status_code=302, url="https://wifi.gsb.gov.tr/j_spring_security_check", text="", headers={"Location": "/maksimumCihazHakkiDolu.html"})
+        resp_get_max = MagicMock(status_code=200, url="https://wifi.gsb.gov.tr/maksimumCihazHakkiDolu.html", text=SAMPLE_MAX_DEVICE, headers={})
+
+        # 1) Policy = "ask" -> pauses with PendingKickContext
+        client._request = MagicMock(side_effect=[resp_login_get, resp_post_max, resp_get_max])
+        res_ask = client.login("11111111111", "pass", other_device_policy="ask", max_retries=1)
+        self.assertEqual(res_ask.status, "needs_kick_confirmation")
+        self.assertIsNotNone(res_ask.pending_kick)
+
+        # 2) Policy = "never" -> refuses without kicking
+        client._request = MagicMock(side_effect=[resp_login_get, resp_post_max, resp_get_max])
+        res_never = client.login("11111111111", "pass", other_device_policy="never", max_retries=1)
+        self.assertEqual(res_never.status, "other_device_connected")
+        self.assertIsNone(res_never.pending_kick)
+
+
+if __name__ == "__main__":
+    unittest.main()
