@@ -11,6 +11,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,24 +28,31 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Generate release signing keystore
+      - name: Prepare release signing keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/gsbpulse-release.jks" \
-            -storetype PKCS12 \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -alias gsbpulse \
-            -storepass gsbpulse2026 \
-            -keypass gsbpulse2026 \
-            -dname "CN=GSB Pulse, OU=Mobile, O=GSB Pulse Open Source, C=TR"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/gsbpulse-release.jks"
+            echo "Using persistent repository signing keystore."
+          else
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/gsbpulse-release.jks" \
+              -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias gsbpulse \
+              -storepass gsbpulse2026 \
+              -keypass gsbpulse2026 \
+              -dname "CN=GSB Pulse, OU=Mobile, O=GSB Pulse Open Source, C=TR"
+          fi
 
       - name: Run unit tests & build signed release APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/gsbpulse-release.jks
-          ANDROID_KEYSTORE_PASS: gsbpulse2026
-          ANDROID_KEY_ALIAS: gsbpulse
-          ANDROID_KEY_PASS: gsbpulse2026
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'gsbpulse2026' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'gsbpulse' }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || 'gsbpulse2026' }}
         run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK artifact
@@ -58,3 +67,11 @@ jobs:
           name: GSB-Pulse-Android-APK
           path: dist-android/GSB-Pulse-Android.apk
           retention-days: 14
+
+      - name: Attach APK to v2.1.1 release if present (cloud-to-cloud)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v2.1.1 >/dev/null 2>&1; then
+            gh release upload v2.1.1 dist-android/GSB-Pulse-Android.apk --clobber
+          fi

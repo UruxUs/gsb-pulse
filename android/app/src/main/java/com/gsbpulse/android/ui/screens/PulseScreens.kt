@@ -155,6 +155,8 @@ fun SimpleModeScreen(
     onAutoPilotToggle: (Boolean) -> Unit,
     onOpenDnsSettings: () -> Unit,
     onOpenPortalBrowser: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onEnableInsecureSslAndRetry: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -279,7 +281,12 @@ fun SimpleModeScreen(
         }
 
         if (state.sslErrorActive) {
-            item { SslErrorNoticeCard() }
+            item {
+                SslErrorNoticeCard(
+                    onOpenAppSettings = onOpenAppSettings,
+                    onEnableInsecureSslAndRetry = onEnableInsecureSslAndRetry,
+                )
+            }
         }
 
         if (state.dnsBlocksQuota) {
@@ -412,6 +419,8 @@ fun DashboardScreen(
     onOpenDnsSettings: () -> Unit,
     onOpenPortalBrowser: () -> Unit,
     onGoToAccounts: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onEnableInsecureSslAndRetry: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -525,7 +534,12 @@ fun DashboardScreen(
             item { YieldedNoticeCard(state.yieldMessage, onConnect) }
         }
         if (state.sslErrorActive) {
-            item { SslErrorNoticeCard() }
+            item {
+                SslErrorNoticeCard(
+                    onOpenAppSettings = onOpenAppSettings,
+                    onEnableInsecureSslAndRetry = onEnableInsecureSslAndRetry,
+                )
+            }
         }
         if (state.dnsBlocksQuota) {
             item { DnsHintCard(state.wifi.privateDnsServer, onOpenDnsSettings) }
@@ -1329,8 +1343,45 @@ private fun YieldedNoticeCard(message: String, onTakeOver: () -> Unit) {
 }
 
 @Composable
-private fun SslErrorNoticeCard() {
+private fun SslErrorNoticeCard(
+    onOpenAppSettings: () -> Unit,
+    onEnableInsecureSslAndRetry: () -> Unit,
+) {
     val c = LocalPulseColors.current
+    var showRiskConfirm by remember { mutableStateOf(false) }
+
+    if (showRiskConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRiskConfirm = false },
+            containerColor = c.bgPanel,
+            titleContentColor = c.text1,
+            textContentColor = c.text2,
+            title = { Text("Yedek SSL Modunu Aç (Riskli)", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Bu seçenek yalnızca wifi.gsb.gov.tr için sertifika doğrulamasını esnetir. Ortak Wi-Fi ağında sahte erişim noktasına (MITM) karşı koruma zayıflar. Yalnızca resmi yurt ağına bağlı olduğunuzdan eminseniz onaylayın.",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRiskConfirm = false
+                        onEnableInsecureSslAndRetry()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.crimson, contentColor = c.primaryButtonFg),
+                ) {
+                    Text("Riski Anladım, Tekrar Dene", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRiskConfirm = false }) {
+                    Text("Vazgeç", color = c.text2)
+                }
+            },
+        )
+    }
+
     TactileCard(accentBarColor = c.crimson, borderColor = c.crimson) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Lock, null, tint = c.crimson, modifier = Modifier.size(16.dp))
@@ -1339,10 +1390,34 @@ private fun SslErrorNoticeCard() {
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "Güvenlik gereği TC/şifreniz gönderilmedi. Sahte bir Wi-Fi ağı veya cihaz saati hatası olabilir. Sorun GSB portalının kendi sertifikasındansa Ayarlar'dan yedek SSL modunu inceleyebilirsiniz.",
+            "Güvenlik gereği TC/şifreniz gönderilmedi. Cihazınızın tarih/saati yanlışsa düzeltin veya sahte ağda olmadığınızdan eminseniz Ayarlar'dan yedek SSL modunu inceleyin.",
             color = c.text2,
             fontSize = 12.sp,
         )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onOpenAppSettings,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(1.dp, c.borderStrong),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text("Ayarları Aç", color = c.text1, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { showRiskConfirm = true },
+                modifier = Modifier.weight(1.3f),
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(1.dp, c.crimson),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text("Yedek SSL ile Dene", color = c.crimson, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
     }
 }
 

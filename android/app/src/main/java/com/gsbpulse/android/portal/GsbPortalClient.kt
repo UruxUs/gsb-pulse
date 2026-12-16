@@ -142,6 +142,11 @@ class GsbPortalClient(
         return try {
             runWith(false)
         } catch (sslErr: SSLException) {
+            if (!GsbPortalParser.isCertificateVerificationError(sslErr)) {
+                // Transient TLS handshake drop (e.g. evening congestion / connection reset / EOF)
+                // — do NOT treat as rogue certificate or fall back to insecure SSL; let retry loop handle it!
+                throw sslErr
+            }
             if (allowInsecureSsl) {
                 log("warn", "Kullanıcı izniyle wifi.gsb.gov.tr için yedek SSL modu kullanılıyor…")
                 runWith(true)
@@ -169,12 +174,20 @@ class GsbPortalClient(
                 return@withContext PortalStatus(reachable = true, authenticated = false, error = "HTTP ${resp.code}")
             }
             GsbPortalParser.parseIndexPage(resp.body)
-        } catch (_: SSLException) {
-            PortalStatus(
-                reachable = false,
-                authenticated = false,
-                error = "Portal SSL sertifikası doğrulanamadı (Ayarlar'dan yedek SSL modunu inceleyebilirsiniz).",
-            )
+        } catch (e: SSLException) {
+            if (GsbPortalParser.isCertificateVerificationError(e)) {
+                PortalStatus(
+                    reachable = false,
+                    authenticated = false,
+                    error = "Portal SSL sertifikası doğrulanamadı (Ayarlar'dan yedek SSL modunu inceleyebilirsiniz).",
+                )
+            } else {
+                PortalStatus(
+                    reachable = false,
+                    authenticated = false,
+                    error = "GSB portalı el sıkışma sırasında bağlantıyı kesti (yoğunluk olabilir).",
+                )
+            }
         } catch (e: Exception) {
             val cls = e::class.java.simpleName
             PortalStatus(reachable = false, authenticated = false, error = "GSB portalına erişilemiyor ($cls)")
@@ -261,7 +274,9 @@ class GsbPortalClient(
                     val r = executeSafe(j, req, connectSec, readSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                     if (r.code < 500) j to r else null
                 } catch (e: SSLException) {
-                    sslFailure = e
+                    if (GsbPortalParser.isCertificateVerificationError(e)) {
+                        sslFailure = e
+                    }
                     null
                 } catch (_: Exception) {
                     null
@@ -509,12 +524,16 @@ class GsbPortalClient(
                         portalStatus = parsedVerify,
                     )
                 }
-            } catch (_: SSLException) {
-                return@withContext LoginResult(
-                    outcome = LoginOutcome.SSL_ERROR,
-                    message = "Portal SSL sertifikası doğrulanamadı (sahte ağ veya yanlış cihaz saati olabilir). Güvenlik için şifreniz gönderilmedi.",
-                    attempts = attempt,
-                )
+            } catch (sslErr: SSLException) {
+                if (GsbPortalParser.isCertificateVerificationError(sslErr)) {
+                    return@withContext LoginResult(
+                        outcome = LoginOutcome.SSL_ERROR,
+                        message = "Portal SSL sertifikası doğrulanamadı (sahte ağ veya yanlış cihaz saati olabilir). Güvenlik için şifreniz gönderilmedi.",
+                        attempts = attempt,
+                    )
+                }
+                consecutiveGetTimeouts++
+                log("warn", "Deneme $attempt/$totalAttempts: TLS el sıkışması yoğunluk nedeniyle koptu, yeniden deneniyor…")
             } catch (_: java.net.SocketTimeoutException) {
                 consecutiveGetTimeouts++
                 log("warn", "Deneme $attempt/$totalAttempts: Portal yoğun (zaman aşımı).")

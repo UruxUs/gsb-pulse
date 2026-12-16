@@ -113,4 +113,23 @@ class GsbPortalParserTest {
         assertFalse(GsbPortalParser.isSameHost("https://evil.example.com/login.html"))
         assertEquals("123******01", maskTc("12345678901"))
     }
+
+    @Test
+    fun distinguishesRealCertErrorsFromTransientHandshakeDrops() {
+        val certErr = javax.net.ssl.SSLHandshakeException("Chain validation failed").apply {
+            initCause(java.security.cert.CertPathValidatorException("Trust anchor for certification path not found"))
+        }
+        val peerErr = javax.net.ssl.SSLPeerUnverifiedException("Hostname wifi.gsb.gov.tr not verified")
+        val resetErr = javax.net.ssl.SSLHandshakeException("Connection reset by peer").apply {
+            initCause(java.net.SocketException("Connection reset"))
+        }
+        val eofErr = javax.net.ssl.SSLException("Read error: EOF").apply {
+            initCause(java.io.EOFException("Unexpected EOF"))
+        }
+
+        assertTrue(GsbPortalParser.isCertificateVerificationError(certErr))
+        assertTrue(GsbPortalParser.isCertificateVerificationError(peerErr))
+        assertFalse(GsbPortalParser.isCertificateVerificationError(resetErr))
+        assertFalse(GsbPortalParser.isCertificateVerificationError(eofErr))
+    }
 }

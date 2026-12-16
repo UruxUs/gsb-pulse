@@ -149,6 +149,31 @@ object GsbPortalParser {
         return org.jsoup.parser.Parser.unescapeEntities(m.groupValues[1], false)
     }
 
+    fun isCertificateVerificationError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 12) {
+            if (cur is javax.net.ssl.SSLPeerUnverifiedException ||
+                cur is java.security.cert.CertificateException ||
+                cur is java.security.cert.CertPathValidatorException ||
+                cur is java.security.cert.CertPathBuilderException
+            ) {
+                return true
+            }
+            val msg = cur.message?.lowercase(Locale.ROOT).orEmpty()
+            if ("trust anchor" in msg ||
+                "certpathvalidatorexception" in msg ||
+                "certificate not valid" in msg ||
+                "hostname" in msg && "not verified" in msg
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
     fun isSameHost(urlA: String, urlB: String = BASE_URL): Boolean {
         return try {
             val a = URI(urlA)

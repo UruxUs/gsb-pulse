@@ -330,6 +330,15 @@ private fun GsbPulseRoot(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val openAppSettings: () -> Unit = {
+                engine.setUiMode(UiMode.ADVANCED)
+                selectedTab = 3
+            }
+            val enableInsecureSslAndRetry: () -> Unit = {
+                engine.updateSettings { it.copy(allowInsecureSsl = true) }
+                engine.connectNow()
+            }
+
             if (state.settings.uiMode == UiMode.SIMPLE) {
                 SimpleModeScreen(
                     state = state,
@@ -341,6 +350,8 @@ private fun GsbPulseRoot(
                     onAutoPilotToggle = { toggleAutoPilot(it) },
                     onOpenDnsSettings = onOpenDnsSettings,
                     onOpenPortalBrowser = onOpenPortalBrowser,
+                    onOpenAppSettings = openAppSettings,
+                    onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
                 )
             } else {
                 when (selectedTab) {
@@ -353,6 +364,8 @@ private fun GsbPulseRoot(
                         onOpenDnsSettings = onOpenDnsSettings,
                         onOpenPortalBrowser = onOpenPortalBrowser,
                         onGoToAccounts = { selectedTab = 2 },
+                        onOpenAppSettings = openAppSettings,
+                        onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
                     )
                     1 -> RadarScreen(
                         state = state,
