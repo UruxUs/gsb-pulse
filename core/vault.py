@@ -12,6 +12,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import sys
 from pathlib import Path
 import time
 import uuid
@@ -31,30 +32,43 @@ class DATA_BLOB(ctypes.Structure):
     ]
 
 
-_crypt32 = ctypes.windll.crypt32
-_kernel32 = ctypes.windll.kernel32
-_crypt32.CryptProtectData.argtypes = [
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPCWSTR,
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPVOID,
-    wintypes.LPVOID,
-    wintypes.DWORD,
-    ctypes.POINTER(DATA_BLOB),
-]
-_crypt32.CryptProtectData.restype = wintypes.BOOL
-_crypt32.CryptUnprotectData.argtypes = [
-    ctypes.POINTER(DATA_BLOB),
-    ctypes.POINTER(wintypes.LPWSTR),
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPVOID,
-    wintypes.LPVOID,
-    wintypes.DWORD,
-    ctypes.POINTER(DATA_BLOB),
-]
-_crypt32.CryptUnprotectData.restype = wintypes.BOOL
-_kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
-_kernel32.LocalFree.restype = wintypes.HLOCAL
+_DPAPI_LIBS: tuple[Any, Any] | None = None
+
+
+def _dpapi_libs() -> tuple[Any, Any]:
+    """Bind crypt32/kernel32 on first use so the module imports on non-Windows (tests, tooling)."""
+    global _DPAPI_LIBS
+    if _DPAPI_LIBS is not None:
+        return _DPAPI_LIBS
+    if sys.platform != "win32":
+        raise OSError("Windows DPAPI yalnızca Windows'ta kullanılabilir.")
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+    _DPAPI_LIBS = (crypt32, kernel32)
+    return _DPAPI_LIBS
+
 
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
@@ -67,6 +81,7 @@ def dpapi_encrypt(plaintext: str) -> str:
     in_buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = DATA_BLOB(len(raw), in_buf)
     out_blob = DATA_BLOB()
+    _crypt32, _kernel32 = _dpapi_libs()
 
     if not _crypt32.CryptProtectData(
         ctypes.byref(in_blob),
@@ -94,6 +109,7 @@ def dpapi_decrypt(ciphertext_b64: str) -> str:
     in_buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = DATA_BLOB(len(raw), in_buf)
     out_blob = DATA_BLOB()
+    _crypt32, _kernel32 = _dpapi_libs()
 
     if not _crypt32.CryptUnprotectData(
         ctypes.byref(in_blob),
@@ -396,18 +412,27 @@ class Vault:
 
     @staticmethod
     def discover_legacy_configs() -> list[dict[str, str]]:
-        """Scan Desktop\\gsb for legacy gsbwifi-bypass config.ini files (metadata only)."""
-        desktop = Path.home() / "Desktop"
-        candidates = [
-            ("Ana Hesap (Eski #1)", desktop / "gsb" / "gsbwifi-bypass" / "dist" / "config.ini"),
-            ("Ana Hesap (Kaynak)", desktop / "gsb" / "gsbwifi-bypass" / "config.ini"),
-            ("İkinci Hesap (Eski #2)", desktop / "gsb" / "gsbwifi-bypass - Kopya" / "dist" / "config.ini"),
-            ("İkinci Hesap (Kaynak)", desktop / "gsb" / "gsbwifi-bypass - Kopya" / "config.ini"),
-        ]
+        """Find legacy gsbwifi-bypass config.ini files (metadata only).
+
+        Looks for `gsbwifi-bypass*` folders up to 3 levels deep under the usual user
+        folders, checking both the folder itself and its `dist` build output.
+        """
+        home = Path.home()
+        roots = [home / "Desktop", home / "Downloads", home / "Documents", home / "OneDrive" / "Desktop"]
+        candidates: list[tuple[str, Path]] = []
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for pattern in ("gsbwifi-bypass*", "*/gsbwifi-bypass*", "*/*/gsbwifi-bypass*"):
+                for folder in sorted(root.glob(pattern)):
+                    if not folder.is_dir():
+                        continue
+                    for path in (folder / "dist" / "config.ini", folder / "config.ini"):
+                        candidates.append((f"Eski hesap ({folder.name})", path))
         found: list[dict[str, str]] = []
         seen_tcs: set[str] = set()
         for label, path in candidates:
-            if not path.exists():
+            if not path.is_file():
                 continue
             tc, pw = Vault._parse_legacy_ini(path)
             if not tc or not pw or tc in seen_tcs:

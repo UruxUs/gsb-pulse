@@ -496,6 +496,9 @@ class PulseEngine:
         elif result.status == "captcha_required":
             self._cooldown_until = time.time() + 180
             self.add_log("warn", result.message)
+        elif result.status == "ssl_error":
+            self._cooldown_until = time.time() + 300
+            self.add_log("error", result.message)
         elif result.status == "other_device_connected":
             self._cooldown_until = time.time() + 60
             self.add_log("warn", result.message)

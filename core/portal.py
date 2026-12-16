@@ -20,16 +20,42 @@ import time
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
+import ssl
+
 from lxml import html as lxml_html
 import requests
 from requests.adapters import HTTPAdapter
 import urllib3
+
+try:
+    # Verify with the OS certificate store (Windows fetches missing intermediates
+    # via AIA like browsers do), so a server with an incomplete chain still verifies.
+    import truststore
+
+    _OS_TLS_CONTEXT: ssl.SSLContext | None = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+except ImportError:  # pragma: no cover - fall back to requests' certifi bundle
+    _OS_TLS_CONTEXT = None
+
+
+class _OSTrustAdapter(HTTPAdapter):
+    """HTTPAdapter that verifies TLS against the OS trust store when truststore is available."""
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):  # type: ignore[override]
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is True and _OS_TLS_CONTEXT is not None:
+            pool_kwargs["ssl_context"] = _OS_TLS_CONTEXT
+        return host_params, pool_kwargs
 
 
 BASE_URL = "https://wifi.gsb.gov.tr"
 LOGIN_PAGE_URL = f"{BASE_URL}/login.html"
 LOGIN_POST_URL = f"{BASE_URL}/j_spring_security_check"
 INDEX_URL = f"{BASE_URL}/index.html"
+
+SSL_ERROR_MESSAGE = (
+    "GSB portalının güvenlik sertifikası doğrulanamadı; giriş bilgileri gönderilmedi. "
+    "Sahte bir GSBWIFI ağına bağlı olabilirsiniz ya da cihaz saati yanlış olabilir."
+)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -194,7 +220,7 @@ class PendingKickContext:
 
 @dataclass
 class LoginResult:
-    status: str  # "connected" | "already_connected" | "needs_kick_confirmation" | "other_device_connected" | "invalid_credentials" | "captcha_required" | "unreachable" | "error"
+    status: str  # "connected" | "already_connected" | "needs_kick_confirmation" | "other_device_connected" | "invalid_credentials" | "captcha_required" | "ssl_error" | "unreachable" | "error"
     message: str
     attempts: int = 0
     kicked_other_device: bool = False
@@ -594,7 +620,7 @@ class GSBPortalClient:
 
     def _new_session(self) -> requests.Session:
         s = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+        adapter = _OSTrustAdapter(pool_connections=4, pool_maxsize=4)
         s.mount("https://", adapter)
         s.mount("http://", adapter)
         s.headers.update({
@@ -608,17 +634,13 @@ class GSBPortalClient:
     def _request(self, session: requests.Session, method: str, url: str, **kwargs: Any) -> requests.Response:
         if not _same_host(url):
             raise ValueError(f"Güvenlik engeli: izin verilmeyen hedef host ({url})")
-        kwargs.setdefault("verify", self.verify_ssl)
-        try:
-            return session.request(method, url, **kwargs)
-        except requests.exceptions.SSLError:
-            if kwargs.get("verify", True):
-                # Captive portal sometimes presents intermediate cert quirks
-                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                self._log("warn", "SSL doğrulaması başarısız oldu, güvenli olmayan fallback deneniyor…")
-                kwargs["verify"] = False
-                return session.request(method, url, **kwargs)
-            raise
+        # Never silently downgrade to unverified TLS: credentials go over this channel and a
+        # rogue "GSBWIFI" access point could otherwise capture them. Unverified mode is only
+        # used when the user explicitly disabled verify_ssl in settings.
+        kwargs["verify"] = bool(self.verify_ssl)
+        if not kwargs["verify"]:
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return session.request(method, url, **kwargs)
 
     def fetch_status(self, timeout: float = 6.0) -> PortalStatus:
         """Query https://wifi.gsb.gov.tr/ to inspect live session & quota without modifying state."""
@@ -632,6 +654,8 @@ class GSBPortalClient:
             return parse_index_page(resp.text)
         except requests.exceptions.Timeout:
             return PortalStatus(reachable=False, authenticated=False, error="GSB portalı zaman aşımına uğradı.")
+        except requests.exceptions.SSLError:
+            return PortalStatus(reachable=False, authenticated=False, error=SSL_ERROR_MESSAGE)
         except requests.RequestException as exc:
             return PortalStatus(reachable=False, authenticated=False, error=f"GSB portalına erişilemiyor: {exc.__class__.__name__}")
 
@@ -695,6 +719,7 @@ class GSBPortalClient:
         pool = ThreadPoolExecutor(max_workers=2)
         futs = [pool.submit(_probe), pool.submit(_probe)]
         winner = None
+        ssl_error: requests.exceptions.SSLError | None = None
         try:
             for fut in as_completed(futs, timeout=sum(timeout_pair) + 1.0):
                 try:
@@ -703,12 +728,17 @@ class GSBPortalClient:
                         winner = (sess, resp)
                         break
                     sess.close()
+                except requests.exceptions.SSLError as exc:
+                    ssl_error = exc
                 except Exception:
                     continue
         except Exception:
             pass
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        if winner is None and ssl_error is not None:
+            # A certificate failure is not congestion: surface it instead of retrying as a timeout.
+            raise ssl_error
         return winner
 
     def login(
@@ -945,6 +975,9 @@ class GSBPortalClient:
             except requests.exceptions.Timeout:
                 consecutive_get_timeouts += 1
                 self._log("warn", f"Deneme {attempt}/{total_attempts}: Sunucu yoğun (zaman aşımı).")
+            except requests.exceptions.SSLError:
+                # Retrying cannot fix an untrusted certificate; stop before credentials are sent.
+                return LoginResult(status="ssl_error", message=SSL_ERROR_MESSAGE, attempts=attempt)
             except requests.RequestException as exc:
                 self._log("warn", f"Deneme {attempt}/{total_attempts}: Ağ hatası ({exc.__class__.__name__}).")
 

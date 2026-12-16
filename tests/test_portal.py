@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -154,6 +155,7 @@ class TestGSBPulse(unittest.TestCase):
         self.assertEqual(parse_duration_seconds("2 Gün 1 s 5 dk 10 sn"), 2 * 86400 + 3600 + 300 + 10)
         self.assertEqual(parse_duration_seconds("15 gn 23 sa 23 dk 52 sn"), 15 * 86400 + 23 * 3600 + 23 * 60 + 52)
 
+    @unittest.skipUnless(sys.platform == "win32", "DPAPI yalnız Windows'ta")
     def test_dpapi_vault_roundtrip(self) -> None:
         secret = "GizliSifre!2026"
         enc = dpapi_encrypt(secret)
@@ -278,6 +280,78 @@ SSID 1 : GSBWIFI
                 txt = f.read_text(encoding="utf-8").lower()
                 self.assertNotIn("e-devlet", txt, f"Found e-devlet in {f.name}")
                 self.assertNotIn("edevlet", txt, f"Found edevlet in {f.name}")
+
+
+    # ── TLS: never downgrade to unverified HTTPS ─────────────────────────────
+
+    def test_ssl_error_is_not_retried_without_verification(self) -> None:
+        client = GSBPortalClient()
+        session = MagicMock()
+        session.request.side_effect = requests.exceptions.SSLError("bad cert")
+        with self.assertRaises(requests.exceptions.SSLError):
+            client._request(session, "GET", "https://wifi.gsb.gov.tr/login.html")
+        self.assertEqual(session.request.call_count, 1)
+        self.assertIs(session.request.call_args.kwargs["verify"], True)
+
+    def test_login_stops_on_ssl_error_without_posting_credentials(self) -> None:
+        client = GSBPortalClient()
+        client._request = MagicMock(side_effect=requests.exceptions.SSLError("bad cert"))
+        res = client.login("11111111111", "pass", max_retries=4)
+        self.assertEqual(res.status, "ssl_error")
+        self.assertEqual(client._request.call_count, 1)
+        for call in client._request.call_args_list:
+            self.assertNotEqual(call.args[1], "POST")
+
+    def test_race_surfaces_ssl_error(self) -> None:
+        client = GSBPortalClient()
+        client._request = MagicMock(side_effect=requests.exceptions.SSLError("bad cert"))
+        with self.assertRaises(requests.exceptions.SSLError):
+            client._fetch_login_page_race((1.0, 1.0))
+
+    def test_fetch_status_reports_ssl_error(self) -> None:
+        client = GSBPortalClient()
+        client._request = MagicMock(side_effect=requests.exceptions.SSLError("bad cert"))
+        st = client.fetch_status()
+        self.assertFalse(st.reachable)
+        self.assertIn("sertifika", st.error)
+
+    def test_session_uses_os_trust_adapter(self) -> None:
+        from core.portal import _OS_TLS_CONTEXT, _OSTrustAdapter
+        sess = GSBPortalClient()._new_session()
+        adapter = sess.get_adapter("https://wifi.gsb.gov.tr/")
+        self.assertIsInstance(adapter, _OSTrustAdapter)
+        req = requests.Request("GET", "https://wifi.gsb.gov.tr/").prepare()
+        _, kw = adapter.build_connection_pool_key_attributes(req, True)
+        if _OS_TLS_CONTEXT is not None:
+            self.assertIs(kw["ssl_context"], _OS_TLS_CONTEXT)
+        _, kw_off = adapter.build_connection_pool_key_attributes(req, False)
+        self.assertNotIn("ssl_context", kw_off)
+
+    # ── Small hardening ──────────────────────────────────────────────────────
+
+    def test_apply_dns_rejects_unsafe_interface_name(self) -> None:
+        import core.dns_manager as dm
+        with patch.object(dm, "_run_elevated_netsh") as m_netsh:
+            ok, _ = dm.apply_dns(dhcp=True, interface_name='Wi-Fi" & calc & "')
+            self.assertFalse(ok)
+            ok, _ = dm.apply_dns(primary="1.1.1.1", interface_name="Wi-Fi %PATH%")
+            self.assertFalse(ok)
+            self.assertEqual(m_netsh.call_count, 0)
+
+    def test_legacy_discovery_finds_any_folder_layout(self) -> None:
+        ini = "[Credentials]\nTC_KIMLIK = 12345678901\nSIFRE = Pass1234\n"
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            a = home / "Downloads" / "gsbwifi-bypass-main" / "dist"
+            a.mkdir(parents=True)
+            (a / "config.ini").write_text(ini, encoding="utf-8")
+            b = home / "Desktop" / "yurt" / "gsbwifi-bypass - Kopya"
+            b.mkdir(parents=True)
+            (b / "config.ini").write_text(ini.replace("12345678901", "10987654321"), encoding="utf-8")
+            with patch.object(Path, "home", return_value=home):
+                found = Vault.discover_legacy_configs()
+        self.assertEqual(sorted(f["tc_masked"] for f in found), ["109******21", "123******01"])
+        self.assertTrue(all("12345678901" not in str(f.values()) for f in found))
 
 
 if __name__ == "__main__":
