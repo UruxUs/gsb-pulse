@@ -396,28 +396,48 @@ class Vault:
 
     @staticmethod
     def discover_legacy_configs() -> list[dict[str, str]]:
-        """Scan Desktop\\gsb for legacy gsbwifi-bypass config.ini files (metadata only)."""
-        desktop = Path.home() / "Desktop"
-        candidates = [
-            ("Ana Hesap (Eski #1)", desktop / "gsb" / "gsbwifi-bypass" / "dist" / "config.ini"),
-            ("Ana Hesap (Kaynak)", desktop / "gsb" / "gsbwifi-bypass" / "config.ini"),
-            ("İkinci Hesap (Eski #2)", desktop / "gsb" / "gsbwifi-bypass - Kopya" / "dist" / "config.ini"),
-            ("İkinci Hesap (Kaynak)", desktop / "gsb" / "gsbwifi-bypass - Kopya" / "config.ini"),
+        """Scan common user folders (up to 3 levels) for legacy gsbwifi-bypass config.ini files (metadata only)."""
+        home = Path.home()
+        search_roots = [
+            home / "Desktop",
+            home / "OneDrive" / "Desktop",
+            home / "Downloads",
+            home / "Documents",
         ]
         found: list[dict[str, str]] = []
         seen_tcs: set[str] = set()
-        for label, path in candidates:
-            if not path.exists():
-                continue
-            tc, pw = Vault._parse_legacy_ini(path)
-            if not tc or not pw or tc in seen_tcs:
-                continue
-            seen_tcs.add(tc)
-            found.append({
-                "suggested_label": label,
-                "path": str(path),
-                "tc_masked": mask_tc(tc),
-            })
+        seen_paths: set[str] = set()
+
+        def _scan_dir(base: Path, depth: int) -> None:
+            if depth > 3 or not base.exists() or not base.is_dir():
+                return
+            try:
+                entries = list(base.iterdir())
+            except OSError:
+                return
+            for entry in entries:
+                if entry.is_dir():
+                    low = entry.name.lower()
+                    if "gsbwifi" in low or low in ("gsb", "dist"):
+                        for cfg_path in (entry / "config.ini", entry / "dist" / "config.ini"):
+                            key = str(cfg_path).lower()
+                            if key in seen_paths or not cfg_path.is_file():
+                                continue
+                            seen_paths.add(key)
+                            tc, pw = Vault._parse_legacy_ini(cfg_path)
+                            if not tc or not pw or tc in seen_tcs:
+                                continue
+                            seen_tcs.add(tc)
+                            found.append({
+                                "suggested_label": f"Eski Hesap #{len(found) + 1}",
+                                "path": str(cfg_path),
+                                "tc_masked": mask_tc(tc),
+                            })
+                        if depth < 3:
+                            _scan_dir(entry, depth + 1)
+
+        for root in search_roots:
+            _scan_dir(root, 0)
         return found
 
     @staticmethod

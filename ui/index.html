@@ -106,7 +106,7 @@
         <div class="import-banner-content">
           <div class="import-tag">AKTARIM</div>
           <div>
-            <strong>Masaüstünüzde eski GSB hesap dosyaları bulundu</strong>
+            <strong>Bilgisayarınızda eski GSB hesap dosyaları bulundu</strong>
             <p id="legacy-import-desc">Mevcut config.ini dosyalarınızı tek tıkla şifreli kasaya aktarabilirsiniz.</p>
           </div>
         </div>
@@ -132,6 +132,15 @@
               <summary>Neden erişilemiyor olabilir?</summary>
               <ul id="simple-hints-list"></ul>
             </details>
+
+            <!-- Yielded to other device calm notice (prevents PC/Phone ping-pong) -->
+            <div class="dns-quota-callout hidden" id="simple-yield-callout">
+              <div>
+                <strong>Oturum başka cihazda — Auto-Pilot beklemede</strong>
+                <span class="muted" id="simple-yield-desc">Paslaşmayı önlemek için arka plan bağlantısı duraklatıldı.</span>
+              </div>
+              <button type="button" class="secondary-btn sm" id="btn-simple-takeover">Bu Cihaza Geç</button>
+            </div>
 
             <!-- DNS -> Quota recovery bar (shown when DNS blocks portal/quota) -->
             <div class="dns-quota-callout hidden" id="simple-dns-callout">
@@ -233,6 +242,14 @@
                 <summary>Olası nedenler & ipuçları</summary>
                 <ul id="portal-hints-list"></ul>
               </details>
+
+              <div class="dns-quota-callout hidden" id="portal-yield-callout">
+                <div>
+                  <strong>Oturum başka cihazda — Auto-Pilot beklemede</strong>
+                  <span class="muted" id="portal-yield-desc">Paslaşmayı önlemek için arka plan bağlantısı duraklatıldı.</span>
+                </div>
+                <button type="button" class="secondary-btn sm" id="btn-portal-takeover">Bu Bilgisayara Geç</button>
+              </div>
 
               <div class="dns-quota-callout hidden" id="portal-dns-callout">
                 <div>
@@ -796,6 +813,23 @@
                       <span>Bağlantı, kota ve cihaz uyarılarını göster.</span>
                     </div>
                     <label class="switch"><input type="checkbox" data-setting="notifications" /><span class="slider"></span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <strong>SSL Sertifika Hatasında Yedek Mod (Riskli)</strong>
+                      <span>Varsayılan kapalıdır ve güvenli olan budur. Hız kazandırmaz; yalnızca GSB portalı sertifika hatası verirse geçici açın. Açıkken sahte Wi-Fi (MITM) koruması zayıflar.</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="setting-insecure-ssl" /><span class="slider"></span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <strong>Güncelleme Kontrolü (Manuel)</strong>
+                      <span id="update-status-text">Arka planda otomatik çalışmaz. Yalnızca siz bastığınızda GitHub Releases'tan son sürüm numarasını okur; veri göndermez, dosya indirmez.</span>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                      <button type="button" class="secondary-btn sm" id="btn-check-updates">Kontrol Et</button>
+                      <button type="button" class="primary-btn sm hidden" id="btn-open-release">İndir</button>
+                    </div>
                   </div>
                 </div>
               </article>

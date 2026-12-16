@@ -24,6 +24,7 @@ Write-Host "[2/3] Building standalone Windows executable..."
   --hidden-import "bottle" `
   --hidden-import "proxy_tools" `
   --hidden-import "lxml._elementpath" `
+  --hidden-import "truststore" `
   --exclude-module "numpy" `
   --exclude-module "scipy" `
   --exclude-module "matplotlib" `

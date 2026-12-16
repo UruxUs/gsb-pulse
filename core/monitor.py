@@ -9,6 +9,10 @@ import threading
 import time
 from typing import Any, Callable
 
+import requests
+
+APP_VERSION = "2.1.0"
+
 from core.autostart import is_autostart_enabled, set_autostart
 from core.dns_manager import (
     DNS_PRESETS,
@@ -62,6 +66,10 @@ class PulseEngine:
         self._cooldown_until = 0.0
         self._auto_logout_at: float | None = None
         self._low_quota_notified = False
+        self._yielded_to_other_device = False
+        self._yield_message = ""
+        self._last_connected_at = 0.0
+        self._was_wifi_connected = False
 
         self.portal_client = GSBPortalClient(
             verify_ssl=self.vault.get_settings().get("verify_ssl", True),
@@ -233,6 +241,9 @@ class PulseEngine:
                 "accounts": accounts,
                 "active_account_id": self.vault.get_active_account_id(),
                 "pending_kick": dict(self._pending_kick_info) if self._pending_kick_info else None,
+                "yielded_to_other_device": self._yielded_to_other_device,
+                "yield_message": self._yield_message,
+                "app_version": APP_VERSION,
                 "quota_history": history,
                 "legacy_configs": self.vault.discover_legacy_configs() if not accounts else [],
                 "auto_logout_at": self._auto_logout_at,
@@ -288,6 +299,7 @@ class PulseEngine:
                     settings.get("auto_pilot", True)
                     and not self._busy
                     and not self._pending_kick
+                    and not self._yielded_to_other_device
                     and now >= self._cooldown_until
                 ):
                     needs_auth = self._internet.get("captive_portal") or (
@@ -296,7 +308,7 @@ class PulseEngine:
                     if needs_auth and self.vault.get_active_account_id():
                         if now - self._last_auto_login_try >= 25:
                             self._last_auto_login_try = now
-                            self.add_log("info", "Auto-Pilot: Captive portal algılandı, otomatik giriş başlatılıyor…")
+                            self.add_log("info", "Auto-Pilot: Captive portal algılandı, başka cihazı atmadan giriş kontrol ediliyor…")
                             threading.Thread(
                                 target=self.connect,
                                 kwargs={"source": "autopilot"},
@@ -314,6 +326,11 @@ class PulseEngine:
         dns = get_current_dns()
         dns["system_gsb_ip"] = resolve_system_gsb_ip()
         with self._lock:
+            wifi_now = bool(wifi.get("connected"))
+            if wifi_now and not self._was_wifi_connected:
+                self._yielded_to_other_device = False
+                self._yield_message = ""
+            self._was_wifi_connected = wifi_now
             self._wifi = wifi
             self._internet = inet
             self._warp = warp
@@ -414,7 +431,12 @@ class PulseEngine:
                 time.sleep(0.5)
 
             self.portal_client.verify_ssl = settings.get("verify_ssl", True)
-            policy = settings.get("other_device_policy", "ask")
+            is_autopilot = source == "autopilot"
+            if not is_autopilot:
+                with self._lock:
+                    self._yielded_to_other_device = False
+                    self._yield_message = ""
+            policy = "never" if is_autopilot else settings.get("other_device_policy", "ask")
             retries = int(settings.get("aggressive_retries", 6))
 
             result: LoginResult = self.portal_client.login(
@@ -440,6 +462,10 @@ class PulseEngine:
     ) -> dict[str, Any]:
         if result.status in ("connected", "already_connected"):
             self.bandwidth.reset_session()
+            with self._lock:
+                self._last_connected_at = time.time()
+                self._yielded_to_other_device = False
+                self._yield_message = ""
             if result.portal_status:
                 with self._lock:
                     self._portal = result.portal_status
@@ -490,20 +516,37 @@ class PulseEngine:
                 "device_summary": result.device_summary,
             }
 
-        if result.status == "invalid_credentials":
+        if result.status == "ssl_error":
+            self._cooldown_until = time.time() + 300
+            self.add_log("error", result.message)
+        elif result.status == "invalid_credentials":
             self._cooldown_until = time.time() + 120
             self.add_log("error", result.message)
         elif result.status == "captcha_required":
             self._cooldown_until = time.time() + 180
             self.add_log("warn", result.message)
         elif result.status == "other_device_connected":
-            self._cooldown_until = time.time() + 60
-            self.add_log("warn", result.message)
+            if source == "autopilot":
+                rapid_kick = self._last_connected_at > 0 and (time.time() - self._last_connected_at) < 120
+                msg = (
+                    "Bağlandıktan kısa süre sonra başka bir cihaz oturumu devraldı (eski bir GSB Pulse sürümü 'Otomatik At' ile çalışıyor olabilir). Paslaşmayı önlemek için Auto-Pilot beklemeye alındı."
+                    if rapid_kick
+                    else "Oturum başka bir cihazınızda aktif görünüyor. Paslaşmayı önlemek için Auto-Pilot beklemeye alındı — bu bilgisayara geçmek için 'Bağlan'a tıklayın."
+                )
+                with self._lock:
+                    self._yielded_to_other_device = True
+                    self._yield_message = msg
+                self._cooldown_until = time.time() + 120
+                self.add_log("warn", msg)
+            else:
+                self._cooldown_until = time.time() + 60
+                self.add_log("warn", result.message)
         else:
             self._cooldown_until = time.time() + 30
             self.add_log("error", result.message)
 
         self._refresh_network_and_warp()
+        self._emit("state", self.get_snapshot())
         return {"ok": False, "status": result.status, "message": result.message}
 
     def resolve_kick_prompt(self, confirm: bool, remember_auto: bool = False) -> dict[str, Any]:
@@ -764,3 +807,43 @@ class PulseEngine:
         self.portal_client.verify_ssl = updated.get("verify_ssl", True)
         self._emit("state", self.get_snapshot())
         return updated
+
+    def check_for_updates(self) -> dict[str, Any]:
+        """Manual, read-only update check triggered ONLY on explicit user click (no background telemetry)."""
+        def _ver_tuple(v: str) -> tuple[int, ...]:
+            parts = []
+            for p in (v or "").strip().lstrip("vV").split("."):
+                try:
+                    parts.append(int(p))
+                except ValueError:
+                    parts.append(0)
+            return tuple(parts)
+
+        try:
+            resp = requests.get(
+                "https://api.github.com/repos/UruxUs/gsb-pulse/releases/latest",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"GSBPulse/{APP_VERSION}"},
+                timeout=6.0,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "message": f"GitHub sürüm bilgisi alınamadı (HTTP {resp.status_code})."}
+            data = resp.json()
+            tag = str(data.get("tag_name") or "").strip()
+            url = str(data.get("html_url") or "https://github.com/UruxUs/gsb-pulse/releases")
+            has_new = _ver_tuple(tag) > _ver_tuple(APP_VERSION)
+            msg = (
+                f"Yeni sürüm yayınlandı: {tag} (Mevcut: v{APP_VERSION})"
+                if has_new
+                else f"Güncelsiniz (v{APP_VERSION} • GitHub son sürüm: {tag or 'v' + APP_VERSION})"
+            )
+            self.add_log("info", f"Manuel güncelleme kontrolü: {msg}")
+            return {
+                "ok": True,
+                "has_update": has_new,
+                "latest_version": tag,
+                "current_version": f"v{APP_VERSION}",
+                "release_url": url,
+                "message": msg,
+            }
+        except Exception as exc:
+            return {"ok": False, "message": f"GitHub'a ulaşılamadı ({exc.__class__.__name__})."}

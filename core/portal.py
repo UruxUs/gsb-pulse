@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import html as stdhtml
 import random
 import re
+import ssl
 import time
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
@@ -24,6 +25,11 @@ from lxml import html as lxml_html
 import requests
 from requests.adapters import HTTPAdapter
 import urllib3
+
+try:
+    import truststore
+except ImportError:  # pragma: no cover
+    truststore = None  # type: ignore[assignment]
 
 
 BASE_URL = "https://wifi.gsb.gov.tr"
@@ -581,6 +587,15 @@ def find_end_session_params(page_html: str) -> tuple[str, str, str, str] | None:
     return action_url, form_name, source_id, view_state
 
 
+class _TrustStoreHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter that validates TLS against the native OS certificate store (handles AIA intermediates)."""
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        if truststore is not None:
+            kwargs["ssl_context"] = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return super().init_poolmanager(*args, **kwargs)
+
+
 class GSBPortalClient:
     """High-level GSB Wi-Fi client with fail-fast login, live quota, kick & logout."""
 
@@ -594,9 +609,9 @@ class GSBPortalClient:
 
     def _new_session(self) -> requests.Session:
         s = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        s.mount("https://", adapter)
-        s.mount("http://", adapter)
+        https_adapter = _TrustStoreHTTPAdapter(pool_connections=4, pool_maxsize=4) if self.verify_ssl else HTTPAdapter(pool_connections=4, pool_maxsize=4)
+        s.mount("https://", https_adapter)
+        s.mount("http://", HTTPAdapter(pool_connections=4, pool_maxsize=4))
         s.headers.update({
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -608,17 +623,10 @@ class GSBPortalClient:
     def _request(self, session: requests.Session, method: str, url: str, **kwargs: Any) -> requests.Response:
         if not _same_host(url):
             raise ValueError(f"Güvenlik engeli: izin verilmeyen hedef host ({url})")
-        kwargs.setdefault("verify", self.verify_ssl)
-        try:
-            return session.request(method, url, **kwargs)
-        except requests.exceptions.SSLError:
-            if kwargs.get("verify", True):
-                # Captive portal sometimes presents intermediate cert quirks
-                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                self._log("warn", "SSL doğrulaması başarısız oldu, güvenli olmayan fallback deneniyor…")
-                kwargs["verify"] = False
-                return session.request(method, url, **kwargs)
-            raise
+        verify = kwargs.setdefault("verify", self.verify_ssl)
+        if verify is False:
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return session.request(method, url, **kwargs)
 
     def fetch_status(self, timeout: float = 6.0) -> PortalStatus:
         """Query https://wifi.gsb.gov.tr/ to inspect live session & quota without modifying state."""
@@ -630,6 +638,12 @@ class GSBPortalClient:
             if resp.status_code >= 400:
                 return PortalStatus(reachable=True, authenticated=False, error=f"HTTP {resp.status_code}")
             return parse_index_page(resp.text)
+        except requests.exceptions.SSLError:
+            return PortalStatus(
+                reachable=False,
+                authenticated=False,
+                error="GSB portalının SSL sertifikası doğrulanamadı (sahte ağ veya cihaz saati hatası olabilir).",
+            )
         except requests.exceptions.Timeout:
             return PortalStatus(reachable=False, authenticated=False, error="GSB portalı zaman aşımına uğradı.")
         except requests.RequestException as exc:
@@ -695,6 +709,7 @@ class GSBPortalClient:
         pool = ThreadPoolExecutor(max_workers=2)
         futs = [pool.submit(_probe), pool.submit(_probe)]
         winner = None
+        ssl_exc: requests.exceptions.SSLError | None = None
         try:
             for fut in as_completed(futs, timeout=sum(timeout_pair) + 1.0):
                 try:
@@ -703,12 +718,17 @@ class GSBPortalClient:
                         winner = (sess, resp)
                         break
                     sess.close()
+                except requests.exceptions.SSLError as exc:
+                    ssl_exc = exc
+                    break
                 except Exception:
                     continue
         except Exception:
             pass
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        if winner is None and ssl_exc is not None:
+            raise ssl_exc
         return winner
 
     def login(
@@ -942,6 +962,13 @@ class GSBPortalClient:
                     # Sometimes wrong credentials silently bounce back to login.html
                     self._log("warn", f"Deneme {attempt}: Portal login ekranına geri döndü.")
 
+            except requests.exceptions.SSLError:
+                self._log("error", "SSL sertifikası doğrulanamadı — güvenlik nedeniyle giriş durduruldu, şifre gönderilmedi.")
+                return LoginResult(
+                    status="ssl_error",
+                    message="GSB portalının SSL sertifikası doğrulanamadı (sahte Wi-Fi ağı veya cihaz saati hatası olabilir). Güvenlik nedeniyle şifreniz gönderilmedi.",
+                    attempts=attempt,
+                )
             except requests.exceptions.Timeout:
                 consecutive_get_timeouts += 1
                 self._log("warn", f"Deneme {attempt}/{total_attempts}: Sunucu yoğun (zaman aşımı).")

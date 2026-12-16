@@ -54,20 +54,23 @@
       .replaceAll('"', "&quot;");
   }
 
-  // ── Toast notifications (native popover="manual") ───────────────────────
+  // ── Toast notifications (non-focus-stealing fixed DOM region) ───────────
   function showToast(message, type = "info", durationMs = 4200) {
     if (document.querySelector("dialog[open]")) return;
     const region = $("#toast-region");
     const toast = document.createElement("div");
     toast.className = `toast-item ${type}`;
-    toast.setAttribute("popover", "manual");
-    toast.id = `toast-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+    toast.setAttribute("role", "status");
     toast.innerHTML = `
       <span>${escapeHtml(message)}</span>
-      <button type="button" class="toast-close" popovertarget="${toast.id}" popovertargetaction="hide" aria-label="Kapat">×</button>
+      <button type="button" class="toast-close" aria-label="Kapat">×</button>
     `;
+    const removeToast = () => {
+      clearTimeout(timer);
+      toast.remove();
+    };
+    toast.querySelector(".toast-close").addEventListener("click", removeToast);
     region.appendChild(toast);
-    try { toast.showPopover(); } catch (_) {}
 
     if (typeof document.ariaNotify === "function") {
       try { document.ariaNotify(message); } catch (_) {}
@@ -77,16 +80,9 @@
 
     const timer = setTimeout(() => {
       if (!toast.contains(document.activeElement)) {
-        try { toast.hidePopover(); } catch (_) {}
         toast.remove();
       }
     }, durationMs);
-    toast.addEventListener("toggle", (e) => {
-      if (e.newState === "closed") {
-        clearTimeout(timer);
-        toast.remove();
-      }
-    });
   }
 
   // ── Navigation & Simple/Advanced Mode ───────────────────────────────────
@@ -667,6 +663,22 @@
 
     // Settings controls sync
     $$("[data-setting]").forEach((el) => { el.checked = Boolean(settings[el.dataset.setting]); });
+    const insecureSslEl = $("#setting-insecure-ssl");
+    if (insecureSslEl) insecureSslEl.checked = settings.verify_ssl === false;
+
+    // Anti-ping-pong yielded banner sync (Simple + Advanced)
+    const yielded = Boolean(st.yielded_to_other_device);
+    const yieldMsg = st.yield_message || "Paslaşmayı önlemek için Auto-Pilot beklemeye alındı.";
+    const sYield = $("#simple-yield-callout");
+    const pYield = $("#portal-yield-callout");
+    if (sYield) {
+      sYield.classList.toggle("hidden", !yielded);
+      $("#simple-yield-desc").textContent = yieldMsg;
+    }
+    if (pYield) {
+      pYield.classList.toggle("hidden", !yielded);
+      $("#portal-yield-desc").textContent = yieldMsg;
+    }
     $$("[data-setting-num]").forEach((el) => {
       if (document.activeElement !== el) el.value = settings[el.dataset.settingNum] ?? "";
     });
@@ -1129,6 +1141,60 @@
       if (api() && el.value.trim()) await api().update_settings({ [el.dataset.settingText]: el.value.trim() });
     });
   });
+
+  // Strict SSL opt-in risky fallback toggle
+  const insecureSslToggle = $("#setting-insecure-ssl");
+  if (insecureSslToggle) {
+    insecureSslToggle.addEventListener("change", async () => {
+      if (!api()) return;
+      const allowRisky = insecureSslToggle.checked;
+      await api().update_settings({ verify_ssl: !allowRisky });
+      showToast(
+        allowRisky
+          ? "Yedek SSL modu açıldı (yalnızca sertifika hatasında geçici kullanın)."
+          : "Sıkı SSL sertifika doğrulaması aktif (önerilen).",
+        allowRisky ? "warn" : "success",
+      );
+    });
+  }
+
+  // Anti-ping-pong takeover buttons
+  for (const btn of [$("#btn-simple-takeover"), $("#btn-portal-takeover")]) {
+    if (btn) btn.addEventListener("click", () => { if (api()) api().connect(null); });
+  }
+
+  // Manual read-only update check button
+  let lastReleaseUrl = "";
+  const btnCheckUpdates = $("#btn-check-updates");
+  const btnOpenRelease = $("#btn-open-release");
+  if (btnCheckUpdates) {
+    btnCheckUpdates.addEventListener("click", async () => {
+      if (!api()) return;
+      btnCheckUpdates.disabled = true;
+      btnCheckUpdates.textContent = "Bakılıyor…";
+      try {
+        const res = await api().check_updates();
+        const statusEl = $("#update-status-text");
+        if (statusEl && res && res.message) statusEl.textContent = res.message;
+        if (res && res.ok && res.has_update && res.release_url) {
+          lastReleaseUrl = res.release_url;
+          if (btnOpenRelease) btnOpenRelease.classList.remove("hidden");
+          showToast(res.message, "success", 5000);
+        } else {
+          if (btnOpenRelease) btnOpenRelease.classList.add("hidden");
+          if (res && res.message) showToast(res.message, res.ok ? "info" : "warn");
+        }
+      } finally {
+        btnCheckUpdates.disabled = false;
+        btnCheckUpdates.textContent = "Kontrol Et";
+      }
+    });
+  }
+  if (btnOpenRelease) {
+    btnOpenRelease.addEventListener("click", () => {
+      if (api() && lastReleaseUrl) api().open_release_url(lastReleaseUrl);
+    });
+  }
 
   // ── Backend Event Receiver ──────────────────────────────────────────────
   window.__pulseEvent = (type, payload) => {

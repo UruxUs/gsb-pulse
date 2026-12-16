@@ -355,10 +355,15 @@ def _run_elevated_netsh(commands: list[str]) -> tuple[bool, str]:
     return _run_elevated_commands([*commands, "ipconfig /flushdns"])
 
 
+_UNSAFE_CMD_CHARS_RE = re.compile(r'["%^&|<>!;\r\n]')
+
+
 def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interface_name: str | None = None) -> tuple[bool, str]:
     """Switch Wi-Fi DNS to Automatic (DHCP / Disable Custom DNS) or static IPv4 servers."""
-    iface = interface_name or get_wifi_interface_name()
-    safe_iface = iface.replace('"', "")
+    iface = (interface_name or get_wifi_interface_name()).strip()
+    if not iface or _UNSAFE_CMD_CHARS_RE.search(iface):
+        return False, "Bağdaştırıcı adı geçersiz veya güvenli olmayan karakterler içeriyor."
+    safe_iface = iface
 
     if dhcp:
         ok, msg = _run_elevated_netsh([f'netsh interface ip set dns name="{safe_iface}" source=dhcp'])

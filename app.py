@@ -27,6 +27,18 @@ def _resource_path(rel: str) -> Path:
     return Path(__file__).resolve().parent / rel
 
 
+def _focus_existing_window(hwnd: int) -> None:
+    """Bring an existing Win32 window to front WITHOUT un-maximizing a maximized window."""
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE only when minimized
+    else:
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW preserves maximized/normal state
+    user32.SetForegroundWindow(hwnd)
+    # RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN (prevents WebView2 gray repaint stall)
+    user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0100 | 0x0080)
+
+
 def _acquire_single_instance() -> int | None:
     """Prevent duplicate app instances; if already running, bring existing window to foreground."""
     kernel32 = ctypes.windll.kernel32
@@ -36,8 +48,7 @@ def _acquire_single_instance() -> int | None:
         user32 = ctypes.windll.user32
         hwnd = user32.FindWindowW(None, "GSB Pulse")
         if hwnd:
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+            _focus_existing_window(hwnd)
         return None
     return handle
 
@@ -130,6 +141,15 @@ class DesktopAPI:
         webbrowser.open(BASE_URL)
         return True
 
+    def check_updates(self) -> dict[str, Any]:
+        return self.engine.check_for_updates()
+
+    def open_release_url(self, url: str) -> bool:
+        if isinstance(url, str) and url.startswith("https://github.com/UruxUs/gsb-pulse"):
+            webbrowser.open(url)
+            return True
+        return False
+
     # ── Accounts ─────────────────────────────────────────────────────────────
 
     def add_account(self, label: str, tc: str, password: str, make_active: bool = True) -> dict[str, Any]:
@@ -191,19 +211,90 @@ def main() -> None:
 
     start_minimized = "--minimized" in sys.argv
     engine = PulseEngine()
-    window_ref: dict[str, Any] = {"win": None, "quitting": False, "ready": False}
+    window_ref: dict[str, Any] = {
+        "win": None,
+        "quitting": False,
+        "ready": False,
+        "visible": not start_minimized,
+    }
+
+    # Coalescing, non-blocking UI event dispatcher:
+    # Prevents 1 Hz bandwidth evaluate_js calls from piling up while hidden in tray
+    # (which previously caused WebView2 gray-screen freezes on restore).
+    ui_queue_lock = threading.Lock()
+    ui_queue_event = threading.Event()
+    ui_pending: dict[str, dict[str, Any]] = {}
+    ui_kick_events: list[tuple[str, dict[str, Any]]] = []
+
+    def _ui_dispatch_loop() -> None:
+        while not window_ref["quitting"]:
+            ui_queue_event.wait(timeout=1.0)
+            ui_queue_event.clear()
+            if window_ref["quitting"] or not window_ref["ready"] or not window_ref["visible"]:
+                continue
+            with ui_queue_lock:
+                items: list[tuple[str, dict[str, Any]]] = list(ui_kick_events)
+                ui_kick_events.clear()
+                if "state" in ui_pending:
+                    items.append(("state", ui_pending.pop("state")))
+                if "bandwidth" in ui_pending:
+                    items.append(("bandwidth", ui_pending.pop("bandwidth")))
+            win_obj = window_ref["win"]
+            if not win_obj:
+                continue
+            for ev_type, ev_payload in items:
+                if window_ref["quitting"] or not window_ref["visible"]:
+                    break
+                try:
+                    data_json = json.dumps(ev_payload, ensure_ascii=False)
+                    win_obj.evaluate_js(
+                        f"window.__pulseEvent && window.__pulseEvent({json.dumps(ev_type)}, {data_json});"
+                    )
+                except Exception:
+                    pass
+
+    threading.Thread(target=_ui_dispatch_loop, daemon=True, name="pulse-ui-push").start()
+
+    def _queue_ui(event_type: str, payload: dict[str, Any]) -> None:
+        if not window_ref["visible"]:
+            return
+        with ui_queue_lock:
+            if event_type in ("state", "bandwidth"):
+                ui_pending[event_type] = payload
+            else:
+                ui_kick_events.append((event_type, payload))
+        ui_queue_event.set()
 
     def show_window() -> None:
         win = window_ref["win"]
-        if win:
+        if not win:
+            return
+        window_ref["visible"] = True
+        try:
+            hwnd = ctypes.windll.user32.FindWindowW(None, "GSB Pulse")
+            if hwnd:
+                _focus_existing_window(hwnd)
+            else:
+                win.show()
+        except Exception:
             try:
                 win.show()
-                win.restore()
             except Exception:
                 pass
+        # Push fresh state & gentle resize repaint tick so WebView2 wakes cleanly from tray
+        if window_ref["ready"]:
+            _queue_ui("state", engine.get_snapshot())
+            def _nudge_paint() -> None:
+                try:
+                    win.evaluate_js("requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));")
+                except Exception:
+                    pass
+            threading.Timer(0.12, _nudge_paint).start()
 
     def quit_app() -> None:
         window_ref["quitting"] = True
+        window_ref["visible"] = False
+        ui_queue_event.set()
         engine.stop()
         tray.stop()
         win = window_ref["win"]
@@ -232,13 +323,8 @@ def main() -> None:
             if engine.vault.get_settings().get("notifications", True):
                 tray.notify(payload.get("title", "GSB Pulse"), payload.get("message", ""))
 
-        win = window_ref["win"]
-        if win and window_ref["ready"]:
-            try:
-                data_json = json.dumps(payload, ensure_ascii=False)
-                win.evaluate_js(f"window.__pulseEvent && window.__pulseEvent({json.dumps(event_type)}, {data_json});")
-            except Exception:
-                pass
+        if window_ref["ready"] and window_ref["visible"]:
+            _queue_ui(event_type, payload)
 
     engine.subscribe(push_to_ui)
 
@@ -261,19 +347,35 @@ def main() -> None:
         if window_ref["quitting"]:
             return True
         if engine.vault.get_settings().get("minimize_to_tray", True):
+            window_ref["visible"] = False
             win.hide()
             return False
         window_ref["quitting"] = True
+        window_ref["visible"] = False
+        ui_queue_event.set()
         engine.stop()
         tray.stop()
         return True
 
     def on_loaded() -> None:
         window_ref["ready"] = True
-        push_to_ui("state", engine.get_snapshot())
+        if window_ref["visible"]:
+            _queue_ui("state", engine.get_snapshot())
+
+    def on_minimized() -> None:
+        window_ref["visible"] = False
+
+    def on_restored() -> None:
+        window_ref["visible"] = True
+        if window_ref["ready"]:
+            _queue_ui("state", engine.get_snapshot())
 
     win.events.closing += on_closing
     win.events.loaded += on_loaded
+    if hasattr(win.events, "minimized"):
+        win.events.minimized += on_minimized
+    if hasattr(win.events, "restored"):
+        win.events.restored += on_restored
 
     tray.start()
     engine.start()

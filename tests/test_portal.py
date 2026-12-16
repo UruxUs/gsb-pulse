@@ -279,6 +279,50 @@ SSID 1 : GSBWIFI
                 self.assertNotIn("e-devlet", txt, f"Found e-devlet in {f.name}")
                 self.assertNotIn("edevlet", txt, f"Found edevlet in {f.name}")
 
+    def test_strict_ssl_never_falls_back_or_posts_credentials(self) -> None:
+        import requests
+        client = GSBPortalClient(verify_ssl=True)
+        fake_session = MagicMock()
+        fake_session.request.side_effect = requests.exceptions.SSLError("fake rogue AP cert")
+        client._new_session = MagicMock(return_value=fake_session)
+
+        res = client.login("11111111111", "GizliPass", max_retries=3, peak_hour_mode=True)
+        self.assertEqual(res.status, "ssl_error")
+        # Must abort immediately on the very first GET — NEVER retry, NEVER send POST with credentials!
+        self.assertEqual(fake_session.request.call_count, 1)
+        self.assertEqual(fake_session.request.call_args[0][0], "GET")
+
+    def test_dns_rejects_unsafe_interface_name(self) -> None:
+        import core.dns_manager as dm
+        ok, msg = dm.apply_dns(dhcp=True, interface_name='Wi-Fi & calc.exe')
+        self.assertFalse(ok)
+        self.assertIn("güvenli olmayan", msg.lower())
+
+    def test_autopilot_yields_and_never_kicks_other_device(self) -> None:
+        from unittest.mock import patch
+        from core.monitor import PulseEngine
+        from core.portal import LoginResult
+
+        with tempfile.TemporaryDirectory() as td:
+            v = Vault(Path(td) / "cfg.json", Path(td) / "hist.json")
+            v.add_account("Ana", "12345678901", "Pass1234", make_active=True)
+            v.update_settings({"other_device_policy": "auto", "auto_pilot": True})
+            eng = PulseEngine(vault=v)
+
+            seen_policies: list[str] = []
+
+            def fake_login(*args, **kwargs):
+                seen_policies.append(kwargs.get("other_device_policy", ""))
+                return LoginResult(status="other_device_connected", message="Başka cihaz bağlı.")
+
+            eng.portal_client.login = fake_login  # type: ignore[method-assign]
+            with patch.object(eng, "_refresh_network_and_warp"):
+                out = eng.connect(source="autopilot")
+            self.assertEqual(seen_policies, ["never"])
+            self.assertEqual(out["status"], "other_device_connected")
+            snap = eng.get_snapshot()
+            self.assertTrue(snap["yielded_to_other_device"])
+
 
 if __name__ == "__main__":
     unittest.main()
