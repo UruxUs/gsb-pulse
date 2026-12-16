@@ -1,6 +1,7 @@
 package com.gsbpulse.android.engine
 
 import android.content.Context
+import com.gsbpulse.android.BuildConfig
 import com.gsbpulse.android.data.AccessPointItem
 import com.gsbpulse.android.data.AccountSafe
 import com.gsbpulse.android.data.AppSettings
@@ -14,7 +15,12 @@ import com.gsbpulse.android.data.PendingKickContext
 import com.gsbpulse.android.data.PortalStatus
 import com.gsbpulse.android.data.SpeedTestResult
 import com.gsbpulse.android.data.UiMode
+import com.gsbpulse.android.data.UpdateCheckState
 import com.gsbpulse.android.data.WifiInfoState
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import com.gsbpulse.android.network.SpeedTester
 import com.gsbpulse.android.network.WifiNetworkBinder
 import com.gsbpulse.android.portal.GsbPortalClient
@@ -54,10 +60,14 @@ data class PulseUiState(
     val isHardwareEncrypted: Boolean = true,
     val pendingKick: PendingKickContext? = null,
     val captchaNeeded: Boolean = false,
+    val sslErrorActive: Boolean = false,
+    val yieldedToOtherDevice: Boolean = false,
+    val yieldMessage: String = "",
     val radarScanning: Boolean = false,
     val radarAps: List<AccessPointItem> = emptyList(),
     val radarError: String = "",
     val speedTest: SpeedTestResult = SpeedTestResult(),
+    val updateCheck: UpdateCheckState = UpdateCheckState(),
     val autoLogoutAtMs: Long? = null,
     val liveSessionSeconds: Int = 0,
     val logs: List<LogEntry> = emptyList(),
@@ -89,6 +99,8 @@ class PulseEngine(context: Context) {
     private var tickerJob: Job? = null
     private var autoLogoutJob: Job? = null
     private var lastAutoPilotAttemptMs: Long = 0L
+    private var lastConnectedAtMs: Long = 0L
+    private var sslCooldownUntilMs: Long = 0L
 
     init {
         addLog("info", "GSB Pulse Android başlatıldı (Android Keystore ${if (vault.isHardwareEncrypted) "aktif" else "yedek"}).")
@@ -160,11 +172,15 @@ class PulseEngine(context: Context) {
             if (!quiet) {
                 _state.update { it.copy(busy = true, busyMessage = "Bağlantı ve kota kontrol ediliyor…") }
             }
+            val settings = vault.getSettings()
             val wifi = binder.getWifiInfoState()
             val probe = if (wifi.connected) binder.probeInternet() else InternetProbe()
-            val portal = if (wifi.connected) portalClient.fetchStatus() else PortalStatus(false, false)
+            val portal = if (wifi.connected) portalClient.fetchStatus(allowInsecureSsl = settings.allowInsecureSsl) else PortalStatus(false, false)
 
+            val wasAuth = _state.value.portal.authenticated
+            val nowMs = System.currentTimeMillis()
             if (portal.authenticated) {
+                if (!wasAuth) lastConnectedAtMs = nowMs
                 vault.getActiveAccountId()?.let { accId ->
                     val prim = portal.primaryPackage
                     vault.updateAccountQuotaSnapshot(
@@ -175,6 +191,10 @@ class PulseEngine(context: Context) {
                     )
                 }
             }
+
+            // Detect rapid external disconnect shortly after connecting (e.g., old PC v2.0.0 Auto-Pilot kickback)
+            val rapidDropDetected = wasAuth && !portal.authenticated && wifi.connected && !probe.online &&
+                (lastConnectedAtMs > 0L && (nowMs - lastConnectedAtMs) < 120_000L)
 
             val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
@@ -188,7 +208,20 @@ class PulseEngine(context: Context) {
                     dnsBlocksQuota = dnsBlocks,
                     accounts = vault.listAccountsSafe(),
                     liveSessionSeconds = portal.sessionSeconds,
+                    yieldedToOtherDevice = when {
+                        portal.authenticated -> false
+                        rapidDropDetected -> true
+                        else -> it.yieldedToOtherDevice
+                    },
+                    yieldMessage = when {
+                        portal.authenticated -> ""
+                        rapidDropDetected -> "Bağlandıktan kısa süre sonra oturum düştü — başka bir cihazınız (örn. eski GSB Pulse PC sürümü) 'Otomatik At' ile devralmış olabilir. Paslaşmayı önlemek için Auto-Pilot beklemeye alındı."
+                        else -> it.yieldMessage
+                    },
                 )
+            }
+            if (rapidDropDetected) {
+                addLog("warn", "Hızlı oturum düşüşü algılandı (muhtemel cihaz çakışması); Auto-Pilot paslaşmayı önlemek için duraklatıldı.")
             }
             if (!quiet) {
                 when {
@@ -201,7 +234,7 @@ class PulseEngine(context: Context) {
         }
     }
 
-    fun connectNow(silent: Boolean = false) {
+    fun connectNow(silent: Boolean = false, source: String = "user") {
         scope.launch {
             if (_state.value.busy) return@launch
 
@@ -213,6 +246,10 @@ class PulseEngine(context: Context) {
             }
             val (accId, tc, pw) = creds
             val settings = vault.getSettings()
+            val isAutoPilot = source == "autopilot"
+
+            // Anti-ping-pong rule: background Auto-Pilot NEVER kicks another active device!
+            val effectivePolicy = if (isAutoPilot) OtherDevicePolicy.NEVER else settings.otherDevicePolicy
 
             _state.update {
                 it.copy(
@@ -220,15 +257,19 @@ class PulseEngine(context: Context) {
                     busyMessage = "GSB Wi-Fi bağlantısı başlatılıyor…",
                     overallStatus = OverallStatus.CONNECTING,
                     captchaNeeded = false,
+                    sslErrorActive = false,
+                    yieldedToOtherDevice = if (!isAutoPilot) false else it.yieldedToOtherDevice,
+                    yieldMessage = if (!isAutoPilot) "" else it.yieldMessage,
                 )
             }
 
             val res = portalClient.login(
                 tc = tc,
                 password = pw,
-                otherDevicePolicy = settings.otherDevicePolicy,
+                otherDevicePolicy = effectivePolicy,
                 maxRetries = if (settings.peakHourMode) 6 else 3,
                 peakHourMode = settings.peakHourMode,
+                allowInsecureSsl = settings.allowInsecureSsl,
                 progressCb = { msg ->
                     _state.update { it.copy(busyMessage = msg) }
                 },
@@ -241,10 +282,29 @@ class PulseEngine(context: Context) {
                 _state.value.internet
             }
             val portal = res.portalStatus ?: _state.value.portal
+            val nowMs = System.currentTimeMillis()
+
+            if (res.outcome == LoginOutcome.CONNECTED || res.outcome == LoginOutcome.ALREADY_CONNECTED) {
+                lastConnectedAtMs = nowMs
+            }
+            if (res.outcome == LoginOutcome.SSL_ERROR) {
+                sslCooldownUntilMs = nowMs + 300_000L // 5 min cooldown on rogue/broken cert
+            }
 
             if (portal.authenticated) {
                 val prim = portal.primaryPackage
                 vault.updateAccountQuotaSnapshot(accId, portal.ownerName, prim?.remainingMb, prim?.totalMb)
+            }
+
+            // Detect Auto-Pilot hitting max-device -> politely yield to the other device!
+            val yieldedNow = isAutoPilot && res.outcome == LoginOutcome.OTHER_DEVICE_CONNECTED
+            val rapidKickback = yieldedNow && (lastConnectedAtMs > 0L && (nowMs - lastConnectedAtMs) < 120_000L)
+            val yieldText = when {
+                rapidKickback ->
+                    "Bağlandıktan kısa süre sonra başka bir cihaz oturumu aldı. Bilgisayarınızda eski bir GSB Pulse sürümü 'Otomatik At' ile çalışıyor olabilir — paslaşmayı önlemek için Auto-Pilot duraklatıldı."
+                yieldedNow ->
+                    "Oturum şu anda başka bir cihazınızda aktif görünüyor. Çakışma olmaması için Auto-Pilot beklemeye alındı — bu telefona geçmek için 'Tek Tıkla Bağlan'a dokunun."
+                else -> ""
             }
 
             val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
@@ -260,6 +320,9 @@ class PulseEngine(context: Context) {
                     accounts = vault.listAccountsSafe(),
                     pendingKick = if (res.outcome == LoginOutcome.NEEDS_KICK_CONFIRMATION) res.pendingKick else null,
                     captchaNeeded = res.outcome == LoginOutcome.CAPTCHA_REQUIRED,
+                    sslErrorActive = res.outcome == LoginOutcome.SSL_ERROR,
+                    yieldedToOtherDevice = if (yieldedNow) true else if (portal.authenticated) false else it.yieldedToOtherDevice,
+                    yieldMessage = if (yieldedNow) yieldText else if (portal.authenticated) "" else it.yieldMessage,
                     liveSessionSeconds = portal.sessionSeconds,
                 )
             }
@@ -269,11 +332,11 @@ class PulseEngine(context: Context) {
                 LoginOutcome.NEEDS_KICK_CONFIRMATION, LoginOutcome.OTHER_DEVICE_CONNECTED -> "warn"
                 else -> "error"
             }
-            addLog(logLvl, res.message)
-            if (!silent || res.outcome == LoginOutcome.CONNECTED) {
+            addLog(logLvl, if (yieldedNow) yieldText else res.message)
+            if (!silent || res.outcome == LoginOutcome.CONNECTED || yieldedNow) {
                 showToast(
-                    res.message,
-                    isError = res.outcome !in setOf(LoginOutcome.CONNECTED, LoginOutcome.ALREADY_CONNECTED, LoginOutcome.NEEDS_KICK_CONFIRMATION),
+                    if (yieldedNow) "Başka cihaz aktif — Auto-Pilot paslaşmayı önlemek için beklemeye alındı." else res.message,
+                    isError = res.outcome !in setOf(LoginOutcome.CONNECTED, LoginOutcome.ALREADY_CONNECTED, LoginOutcome.NEEDS_KICK_CONFIRMATION, LoginOutcome.OTHER_DEVICE_CONNECTED),
                 )
             }
         }
@@ -282,9 +345,15 @@ class PulseEngine(context: Context) {
     /**
      * Triggered by Auto-Pilot Foreground Service when Wi-Fi connects to GSBWIFI.
      */
-    fun onAutoPilotWifiTrigger() {
+    fun onAutoPilotWifiTrigger(freshWifiConnect: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastAutoPilotAttemptMs < 15_000L) return
+        if (freshWifiConnect) {
+            // User walked away & reconnected to Wi-Fi fresh -> clear old yielded pause
+            _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "") }
+        }
+        if (_state.value.yieldedToOtherDevice) return
+        if (now < sslCooldownUntilMs) return
+        if (now - lastAutoPilotAttemptMs < 18_000L) return
         val settings = vault.getSettings()
         if (!settings.autoPilot) return
 
@@ -298,10 +367,15 @@ class PulseEngine(context: Context) {
             }
             if (wifi.isGsbNetwork || probe.captivePortal) {
                 lastAutoPilotAttemptMs = System.currentTimeMillis()
-                addLog("info", "Auto-Pilot: GSB ağı algılandı, otomatik giriş deneniyor…")
-                connectNow(silent = true)
+                addLog("info", "Auto-Pilot: GSB ağı algılandı, başka cihazı atmadan giriş kontrol ediliyor…")
+                connectNow(silent = true, source = "autopilot")
             }
         }
+    }
+
+    fun onWifiLost() {
+        _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "") }
+        refreshNow(quiet = true)
     }
 
     fun confirmKick(rememberAuto: Boolean) {
@@ -309,21 +383,27 @@ class PulseEngine(context: Context) {
         if (rememberAuto) {
             updateSettings { it.copy(otherDevicePolicy = OtherDevicePolicy.AUTO) }
         }
+        val allowInsecure = vault.getSettings().allowInsecureSsl
         _state.update {
             it.copy(
                 pendingKick = null,
                 busy = true,
                 busyMessage = "Diğer cihazın oturumu sonlandırılıyor…",
                 overallStatus = OverallStatus.CONNECTING,
+                yieldedToOtherDevice = false,
+                yieldMessage = "",
             )
         }
         scope.launch {
-            val res = portalClient.completeKickAndLogin(pending) { msg ->
+            val res = portalClient.completeKickAndLogin(pending, allowInsecureSsl = allowInsecure) { msg ->
                 _state.update { it.copy(busyMessage = msg) }
+            }
+            if (res.outcome == LoginOutcome.CONNECTED || res.outcome == LoginOutcome.ALREADY_CONNECTED) {
+                lastConnectedAtMs = System.currentTimeMillis()
             }
             val wifi = binder.getWifiInfoState()
             val probe = binder.probeInternet()
-            val portal = res.portalStatus ?: portalClient.fetchStatus()
+            val portal = res.portalStatus ?: portalClient.fetchStatus(allowInsecureSsl = allowInsecure)
             val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
                 it.copy(
@@ -348,8 +428,9 @@ class PulseEngine(context: Context) {
 
     fun endSession() {
         scope.launch {
+            val allowInsecure = vault.getSettings().allowInsecureSsl
             _state.update { it.copy(busy = true, busyMessage = "GSB oturumu kapatılıyor…") }
-            val (ok, msg) = portalClient.endSession()
+            val (ok, msg) = portalClient.endSession(allowInsecureSsl = allowInsecure)
             val wifi = binder.getWifiInfoState()
             val probe = binder.probeInternet()
             val portal = PortalStatus(reachable = true, authenticated = false)
@@ -370,6 +451,79 @@ class PulseEngine(context: Context) {
             autoLogoutJob?.cancel()
             showToast(msg, isError = !ok)
         }
+    }
+
+    /**
+     * Manual, read-only update check triggered ONLY when the user explicitly taps the button.
+     * Sends zero user data and never downloads executable files automatically.
+     */
+    fun checkForUpdatesManual() {
+        if (_state.value.updateCheck.checking) return
+        scope.launch {
+            _state.update { it.copy(updateCheck = UpdateCheckState(checking = true, message = "GitHub sürümü okunuyor…")) }
+            try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(6, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("https://api.github.com/repos/UruxUs/gsb-pulse/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "GSBPulse-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        _state.update {
+                            it.copy(updateCheck = UpdateCheckState(checked = true, message = "Sürüm bilgisi alınamadı (HTTP ${resp.code})."))
+                        }
+                        return@use
+                    }
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val tag = obj.optString("tag_name", "").trim()
+                    val htmlUrl = obj.optString("html_url", "https://github.com/UruxUs/gsb-pulse/releases")
+                    val current = BuildConfig.VERSION_NAME.removeSuffix("-debug")
+                    val hasNew = isNewerVersion(tag, current)
+                    val msg = if (hasNew) {
+                        "Yeni sürüm yayınlandı: $tag (Mevcut: v$current)"
+                    } else {
+                        "Güncelsiniz (v$current • Son sürüm: ${tag.ifBlank { "v$current" }})"
+                    }
+                    _state.update {
+                        it.copy(
+                            updateCheck = UpdateCheckState(
+                                checked = true,
+                                hasUpdate = hasNew,
+                                latestVersion = tag,
+                                releaseUrl = htmlUrl,
+                                message = msg,
+                            )
+                        )
+                    }
+                    addLog("info", "Manuel güncelleme kontrolü: $msg")
+                }
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(updateCheck = UpdateCheckState(checked = true, message = "GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edin."))
+                }
+            }
+        }
+    }
+
+    private fun isNewerVersion(remoteTag: String, localVer: String): Boolean {
+        val r = remoteTag.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+        val l = localVer.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+        val n = maxOf(r.size, l.size)
+        for (i in 0 until n) {
+            val rv = r.getOrElse(i) { 0 }
+            val lv = l.getOrElse(i) { 0 }
+            if (rv > lv) return true
+            if (rv < lv) return false
+        }
+        return false
+    }
+
+    fun dismissRadarNotice() {
+        updateSettings { it.copy(radarNoticeDismissed = true) }
     }
 
     fun scheduleAutoLogout(minutes: Int) {

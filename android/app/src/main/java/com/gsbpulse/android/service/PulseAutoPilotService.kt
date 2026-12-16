@@ -144,11 +144,11 @@ class PulseAutoPilotService : Service() {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                engine.onAutoPilotWifiTrigger()
+                engine.onAutoPilotWifiTrigger(freshWifiConnect = true)
             }
 
             override fun onLost(network: Network) {
-                engine.refreshNow(quiet = true)
+                engine.onWifiLost()
             }
         }
         wifiCallback = cb
@@ -187,6 +187,7 @@ class PulseAutoPilotService : Service() {
 
         val content = when {
             st.busy && st.busyMessage.isNotBlank() -> st.busyMessage
+            st.yieldedToOtherDevice -> "Oturum başka cihazda aktif — bu telefona geçmek için 'Bağlan'a dokunun."
             primary != null -> {
                 val daily = primary.dailyBudgetMb?.let { " • ~${formatQuotaGb(it)}/gün" }.orEmpty()
                 "Kalan Kota: ${formatQuotaGb(primary.remainingMb)} / ${formatQuotaGb(primary.totalMb)}$daily"

@@ -96,6 +96,7 @@ enum class LoginOutcome {
     OTHER_DEVICE_CONNECTED,
     INVALID_CREDENTIALS,
     CAPTCHA_REQUIRED,
+    SSL_ERROR,
     UNREACHABLE,
     ERROR,
 }
@@ -192,6 +193,17 @@ data class AppSettings(
     val peakHourMode: Boolean = true,
     val lowQuotaAlertGb: Double = 2.0,
     val showNotificationQuota: Boolean = true,
+    val allowInsecureSsl: Boolean = false,
+    val radarNoticeDismissed: Boolean = false,
+)
+
+data class UpdateCheckState(
+    val checking: Boolean = false,
+    val checked: Boolean = false,
+    val hasUpdate: Boolean = false,
+    val latestVersion: String = "",
+    val releaseUrl: String = "",
+    val message: String = "",
 )
 
 data class LogEntry(

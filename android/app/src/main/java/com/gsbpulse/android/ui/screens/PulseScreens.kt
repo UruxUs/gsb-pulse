@@ -269,6 +269,19 @@ fun SimpleModeScreen(
             }
         }
 
+        if (state.yieldedToOtherDevice) {
+            item {
+                YieldedNoticeCard(
+                    message = state.yieldMessage,
+                    onTakeOver = onConnect,
+                )
+            }
+        }
+
+        if (state.sslErrorActive) {
+            item { SslErrorNoticeCard() }
+        }
+
         if (state.dnsBlocksQuota) {
             item {
                 DnsHintCard(
@@ -508,6 +521,12 @@ fun DashboardScreen(
             }
         }
 
+        if (state.yieldedToOtherDevice) {
+            item { YieldedNoticeCard(state.yieldMessage, onConnect) }
+        }
+        if (state.sslErrorActive) {
+            item { SslErrorNoticeCard() }
+        }
         if (state.dnsBlocksQuota) {
             item { DnsHintCard(state.wifi.privateDnsServer, onOpenDnsSettings) }
         }
@@ -637,13 +656,62 @@ fun RadarScreen(
     onRequestLocationPermission: () -> Unit,
     onScan: () -> Unit,
     onConnectModem: (AccessPointItem) -> Unit,
+    onDismissRadarNotice: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     var selectedBssid by remember { mutableStateOf<String?>(null) }
     var gsbOnly by remember { mutableStateOf(true) }
+    var showRadarPopup by remember(state.settings.radarNoticeDismissed) {
+        mutableStateOf(!state.settings.radarNoticeDismissed)
+    }
 
     val filtered = remember(state.radarAps, gsbOnly) {
         if (gsbOnly) state.radarAps.filter { it.isGsb } else state.radarAps
+    }
+
+    if (showRadarPopup) {
+        var dontShowAgain by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = {
+                if (dontShowAgain) onDismissRadarNotice()
+                showRadarPopup = false
+            },
+            containerColor = c.bgPanel,
+            titleContentColor = c.text1,
+            textContentColor = c.text2,
+            title = { Text("Mobil Modem Radarı Hakkında", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "Android cihazların Wi-Fi ve sinyal yönetimi kısıtları nedeniyle 5 GHz / BSSID kilidi her telefon ve konumda verimli çalışmayabilir; sinyal zayıfladığında telefon otomatik olarak 2.4 GHz modeme dönebilir.",
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { dontShowAgain = !dontShowAgain },
+                    ) {
+                        Checkbox(
+                            checked = dontShowAgain,
+                            onCheckedChange = { dontShowAgain = it },
+                            colors = CheckboxDefaults.colors(checkedColor = c.olive),
+                        )
+                        Text("Bir daha gösterme", color = c.text1, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (dontShowAgain) onDismissRadarNotice()
+                        showRadarPopup = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.olive, contentColor = c.primaryButtonFg),
+                ) {
+                    Text("Anladım", fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
 
     LazyColumn(
@@ -651,6 +719,28 @@ fun RadarScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Permanent thin informational notice strip at top of Radar screen
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(c.brassSoft)
+                    .border(1.dp, c.brass.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.WarningAmber, null, tint = c.brass, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "Bu özellik Android cihazlarda Wi-Fi ve sinyal kısıtları nedeniyle her zaman verimli çalışmayabilir.",
+                    color = c.text1,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                )
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -933,6 +1023,9 @@ fun SettingsScreen(
     onPolicyChange: (OtherDevicePolicy) -> Unit,
     onAutoPilotToggle: (Boolean) -> Unit,
     onPeakHourToggle: (Boolean) -> Unit,
+    onAllowInsecureSslToggle: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
     onOpenDnsSettings: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -1022,6 +1115,60 @@ fun SettingsScreen(
                     checked = state.settings.peakHourMode,
                     onCheckedChange = onPeakHourToggle,
                 )
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = c.border)
+                Spacer(Modifier.height(10.dp))
+
+                SettingSwitchRow(
+                    title = "SSL Sertifika Hatasında Yedek Mod (Riskli)",
+                    subtitle = "Varsayılan kapalıdır ve güvenli olan budur. Hız kazandırmaz; yalnızca GSB portalı sertifika hatası verirse geçici açın. Açıkken sahte Wi-Fi (MITM) koruması zayıflar.",
+                    checked = state.settings.allowInsecureSsl,
+                    onCheckedChange = onAllowInsecureSslToggle,
+                )
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = c.border)
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Güncelleme Kontrolü (Manuel)", color = c.text1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            state.updateCheck.message.ifBlank {
+                                "Arka planda otomatik çalışmaz. Yalnızca siz bastığınızda GitHub Releases'tan son sürüm numarasını okur; veri göndermez, dosya indirmez."
+                            },
+                            color = if (state.updateCheck.hasUpdate) c.olive else c.text2,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        enabled = !state.updateCheck.checking,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            if (state.updateCheck.checking) "Bakılıyor…" else "Kontrol Et",
+                            color = c.text1,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                if (state.updateCheck.hasUpdate && state.updateCheck.releaseUrl.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { onOpenReleaseUrl(state.updateCheck.releaseUrl) },
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.olive, contentColor = c.primaryButtonFg),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("GitHub'da Yeni Sürümü Gör (${state.updateCheck.latestVersion})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(color = c.border)
                 Spacer(Modifier.height(10.dp))
@@ -1155,6 +1302,47 @@ private fun DnsHintCard(serverName: String, onOpenSettings: () -> Unit) {
         ) {
             Text("Özel DNS Ayarlarını Aç", color = c.brass, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
+    }
+}
+
+@Composable
+private fun YieldedNoticeCard(message: String, onTakeOver: () -> Unit) {
+    val c = LocalPulseColors.current
+    TactileCard(accentBarColor = c.steel, borderColor = c.steel.copy(alpha = 0.65f)) {
+        Text("Oturum Başka Cihazda — Auto-Pilot Beklemede", color = c.steel, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            message.ifBlank { "Diğer cihazınızla paslaşma olmaması için arka plan bağlantısı duraklatıldı." },
+            color = c.text2,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onTakeOver,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, c.steel),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("Bu Telefona Geç", color = c.steel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun SslErrorNoticeCard() {
+    val c = LocalPulseColors.current
+    TactileCard(accentBarColor = c.crimson, borderColor = c.crimson) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Lock, null, tint = c.crimson, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("SSL Sertifikası Doğrulanamadı", color = c.crimson, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Güvenlik gereği TC/şifreniz gönderilmedi. Sahte bir Wi-Fi ağı veya cihaz saati hatası olabilir. Sorun GSB portalının kendi sertifikasındansa Ayarlar'dan yedek SSL modunu inceleyebilirsiniz.",
+            color = c.text2,
+            fontSize = 12.sp,
+        )
     }
 }
 

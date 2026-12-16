@@ -83,7 +83,8 @@ class MainActivity : ComponentActivity() {
                 GsbPulseRoot(
                     engine = engine,
                     onOpenDnsSettings = { openPrivateDnsSettings() },
-                    onOpenPortalBrowser = { openPortalInBrowser() },
+                    onOpenPortalBrowser = { openUrlInBrowser(GsbPortalParser.LOGIN_PAGE_URL) },
+                    onOpenExternalUrl = { url -> openUrlInBrowser(url) },
                 )
             }
         }
@@ -100,9 +101,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openPortalInBrowser() {
+    private fun openUrlInBrowser(url: String) {
+        if (!url.startsWith("https://")) return
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GsbPortalParser.LOGIN_PAGE_URL)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
     }
 }
@@ -114,6 +116,7 @@ private fun GsbPulseRoot(
     engine: com.gsbpulse.android.engine.PulseEngine,
     onOpenDnsSettings: () -> Unit,
     onOpenPortalBrowser: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     val c = LocalPulseColors.current
     val context = LocalContext.current
@@ -357,6 +360,7 @@ private fun GsbPulseRoot(
                         onRequestLocationPermission = { requestWifiPermissions() },
                         onScan = { engine.scanModems() },
                         onConnectModem = { engine.connectToModem(it) },
+                        onDismissRadarNotice = { engine.dismissRadarNotice() },
                     )
                     2 -> AccountsScreen(
                         state = state,
@@ -371,6 +375,15 @@ private fun GsbPulseRoot(
                         onPolicyChange = { engine.setOtherDevicePolicy(it) },
                         onAutoPilotToggle = { toggleAutoPilot(it) },
                         onPeakHourToggle = { enabled -> engine.updateSettings { it.copy(peakHourMode = enabled) } },
+                        onAllowInsecureSslToggle = { enabled ->
+                            engine.updateSettings { it.copy(allowInsecureSsl = enabled) }
+                            engine.showToast(
+                                if (enabled) "Yedek SSL modu açıldı (yalnızca sertifika hatasında kullanın)."
+                                else "Sıkı SSL sertifika doğrulaması aktif (önerilen).",
+                            )
+                        },
+                        onCheckUpdates = { engine.checkForUpdatesManual() },
+                        onOpenReleaseUrl = onOpenExternalUrl,
                         onOpenDnsSettings = onOpenDnsSettings,
                         onClearLogs = { engine.clearLogs() },
                     )

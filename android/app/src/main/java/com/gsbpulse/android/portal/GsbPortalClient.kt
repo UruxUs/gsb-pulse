@@ -122,6 +122,7 @@ class GsbPortalClient(
         connectSec: Long,
         readSec: Long,
         followRedirects: Boolean,
+        allowInsecureSsl: Boolean = false,
     ): HttpResult {
         val urlStr = request.url.toString()
         if (!GsbPortalParser.isSameHost(urlStr)) {
@@ -140,9 +141,14 @@ class GsbPortalClient(
 
         return try {
             runWith(false)
-        } catch (_: SSLException) {
-            log("warn", "Portal SSL zinciri doğrulanamadı, wifi.gsb.gov.tr için güvenli yedek deneniyor…")
-            runWith(true)
+        } catch (sslErr: SSLException) {
+            if (allowInsecureSsl) {
+                log("warn", "Kullanıcı izniyle wifi.gsb.gov.tr için yedek SSL modu kullanılıyor…")
+                runWith(true)
+            } else {
+                log("error", "SSL sertifikası doğrulanamadı — güvenlik nedeniyle işlem durduruldu.")
+                throw sslErr
+            }
         }
     }
 
@@ -151,11 +157,11 @@ class GsbPortalClient(
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.7,en;q=0.5")
 
-    suspend fun fetchStatus(timeoutSec: Long = 6L): PortalStatus = withContext(Dispatchers.IO) {
+    suspend fun fetchStatus(timeoutSec: Long = 6L, allowInsecureSsl: Boolean = false): PortalStatus = withContext(Dispatchers.IO) {
         val jar = MemoryCookieJar()
         try {
             val req = baseHeaders(Request.Builder().url("${GsbPortalParser.BASE_URL}/")).get().build()
-            val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = true)
+            val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
             if (!GsbPortalParser.isSameHost(resp.finalUrl)) {
                 return@withContext PortalStatus(reachable = false, authenticated = false, error = "Portal farklı adrese yönlendirdi.")
             }
@@ -163,13 +169,23 @@ class GsbPortalClient(
                 return@withContext PortalStatus(reachable = true, authenticated = false, error = "HTTP ${resp.code}")
             }
             GsbPortalParser.parseIndexPage(resp.body)
+        } catch (_: SSLException) {
+            PortalStatus(
+                reachable = false,
+                authenticated = false,
+                error = "Portal SSL sertifikası doğrulanamadı (Ayarlar'dan yedek SSL modunu inceleyebilirsiniz).",
+            )
         } catch (e: Exception) {
             val cls = e::class.java.simpleName
             PortalStatus(reachable = false, authenticated = false, error = "GSB portalına erişilemiyor ($cls)")
         }
     }
 
-    suspend fun executeKick(ctx: PendingKickContext, timeoutSec: Long = 12L): Pair<Boolean, String> =
+    suspend fun executeKick(
+        ctx: PendingKickContext,
+        timeoutSec: Long = 12L,
+        allowInsecureSsl: Boolean = false,
+    ): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val jar = MemoryCookieJar(ctx.cookies)
             val form = FormBody.Builder()
@@ -209,7 +225,7 @@ class GsbPortalClient(
                     .header("Origin", GsbPortalParser.BASE_URL)
                     .build()
 
-                val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = false)
+                val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = false, allowInsecureSsl = allowInsecureSsl)
                 log("info", "Diğer cihaz sonlandırma isteği gönderildi (HTTP ${resp.code}).")
                 val xmlRed = GsbPortalParser.extractXmlRedirect(resp.body)
                 if (xmlRed != null) {
@@ -217,7 +233,7 @@ class GsbPortalClient(
                     if (GsbPortalParser.isSameHost(redUrl)) {
                         runCatching {
                             val r2 = baseHeaders(Request.Builder().url(redUrl)).get().build()
-                            executeSafe(jar, r2, timeoutSec, timeoutSec, followRedirects = true)
+                            executeSafe(jar, r2, timeoutSec, timeoutSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                         }
                     }
                     return@withContext true to "Diğer cihazın oturumu sonlandırıldı."
@@ -231,15 +247,25 @@ class GsbPortalClient(
             }
         }
 
-    private suspend fun raceLoginPageGet(connectSec: Long, readSec: Long): Pair<MemoryCookieJar, HttpResult>? =
+    private suspend fun raceLoginPageGet(
+        connectSec: Long,
+        readSec: Long,
+        allowInsecureSsl: Boolean,
+    ): Pair<MemoryCookieJar, HttpResult>? =
         coroutineScope {
+            var sslFailure: SSLException? = null
             suspend fun probe(): Pair<MemoryCookieJar, HttpResult>? = withContext(Dispatchers.IO) {
                 val j = MemoryCookieJar()
-                runCatching {
+                try {
                     val req = baseHeaders(Request.Builder().url(GsbPortalParser.LOGIN_PAGE_URL)).get().build()
-                    val r = executeSafe(j, req, connectSec, readSec, followRedirects = true)
+                    val r = executeSafe(j, req, connectSec, readSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                     if (r.code < 500) j to r else null
-                }.getOrNull()
+                } catch (e: SSLException) {
+                    sslFailure = e
+                    null
+                } catch (_: Exception) {
+                    null
+                }
             }
 
             val d1 = async { probe() }
@@ -254,6 +280,7 @@ class GsbPortalClient(
                 first
             } else {
                 val second = if (d1.isCompleted) d2.await() else d1.await()
+                if (second == null && sslFailure != null) throw sslFailure!!
                 second
             }
         }
@@ -264,6 +291,7 @@ class GsbPortalClient(
         otherDevicePolicy: OtherDevicePolicy = OtherDevicePolicy.ASK,
         maxRetries: Int = 6,
         peakHourMode: Boolean = true,
+        allowInsecureSsl: Boolean = false,
         progressCb: ((String) -> Unit)? = null,
     ): LoginResult = withContext(Dispatchers.IO) {
         val cleanTc = tc.trim()
@@ -294,13 +322,13 @@ class GsbPortalClient(
                 if (!skipGetLogin) {
                     prog("Portal kapısı açılıyor (Deneme $attempt/$totalAttempts)…")
                     val getResp = if (peakHourMode && attempt >= 2) {
-                        val raced = raceLoginPageGet(connSec, readSec)
+                        val raced = raceLoginPageGet(connSec, readSec, allowInsecureSsl)
                             ?: throw java.net.SocketTimeoutException("Çift kapı yarışı zaman aşımı")
                         jar = raced.first
                         raced.second
                     } else {
                         val req = baseHeaders(Request.Builder().url(GsbPortalParser.LOGIN_PAGE_URL)).get().build()
-                        executeSafe(jar, req, connSec, readSec, followRedirects = true)
+                        executeSafe(jar, req, connSec, readSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                     }
 
                     consecutiveGetTimeouts = 0
@@ -345,7 +373,7 @@ class GsbPortalClient(
                     .header("Origin", GsbPortalParser.BASE_URL)
                     .build()
 
-                val postResp = executeSafe(jar, postReq, connSec, readSec, followRedirects = false)
+                val postResp = executeSafe(jar, postReq, connSec, readSec, followRedirects = false, allowInsecureSsl = allowInsecureSsl)
                 val targetUrl = if (postResp.location.isNotBlank()) GsbPortalParser.resolveUrl(postResp.location) else ""
 
                 if (targetUrl.isNotBlank() && !GsbPortalParser.isSameHost(targetUrl)) {
@@ -369,7 +397,7 @@ class GsbPortalClient(
                         )
                     }
                     val followReq = baseHeaders(Request.Builder().url(targetUrl)).get().build()
-                    val followResp = executeSafe(jar, followReq, 6L, 6L, followRedirects = true)
+                    val followResp = executeSafe(jar, followReq, 6L, 6L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                     body = followResp.body
                     finalUrl = followResp.finalUrl
                 }
@@ -427,7 +455,7 @@ class GsbPortalClient(
                             }
                             kickCycles++
                             prog("Başka cihazda açık oturum bulundu, otomatik sonlandırılıyor…")
-                            val (ok, kickMsg) = executeKick(pending)
+                            val (ok, kickMsg) = executeKick(pending, allowInsecureSsl = allowInsecureSsl)
                             if (!ok) {
                                 return@withContext LoginResult(LoginOutcome.ERROR, kickMsg, attempts = attempt)
                             }
@@ -465,7 +493,7 @@ class GsbPortalClient(
                 }
 
                 val verifyReq = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
-                val verifyResp = executeSafe(jar, verifyReq, 5L, 5L, followRedirects = true)
+                val verifyResp = executeSafe(jar, verifyReq, 5L, 5L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                 val parsedVerify = GsbPortalParser.parseIndexPage(verifyResp.body)
                 if (parsedVerify.authenticated) {
                     val msg = if (kickedAlready) {
@@ -481,6 +509,12 @@ class GsbPortalClient(
                         portalStatus = parsedVerify,
                     )
                 }
+            } catch (_: SSLException) {
+                return@withContext LoginResult(
+                    outcome = LoginOutcome.SSL_ERROR,
+                    message = "Portal SSL sertifikası doğrulanamadı (sahte ağ veya yanlış cihaz saati olabilir). Güvenlik için şifreniz gönderilmedi.",
+                    attempts = attempt,
+                )
             } catch (_: java.net.SocketTimeoutException) {
                 consecutiveGetTimeouts++
                 log("warn", "Deneme $attempt/$totalAttempts: Portal yoğun (zaman aşımı).")
@@ -503,6 +537,7 @@ class GsbPortalClient(
 
     suspend fun completeKickAndLogin(
         pending: PendingKickContext,
+        allowInsecureSsl: Boolean = false,
         progressCb: ((String) -> Unit)? = null,
     ): LoginResult {
         progressCb?.invoke("Diğer cihazın oturumu sonlandırılıyor…")
@@ -512,17 +547,19 @@ class GsbPortalClient(
                 password = pending.password,
                 otherDevicePolicy = OtherDevicePolicy.AUTO,
                 maxRetries = 4,
+                allowInsecureSsl = allowInsecureSsl,
                 progressCb = progressCb,
             )
         }
 
-        val (ok, _) = executeKick(pending)
+        val (ok, _) = executeKick(pending, allowInsecureSsl = allowInsecureSsl)
         if (!ok) {
             return login(
                 tc = pending.tc,
                 password = pending.password,
                 otherDevicePolicy = OtherDevicePolicy.AUTO,
                 maxRetries = 4,
+                allowInsecureSsl = allowInsecureSsl,
                 progressCb = progressCb,
             )
         }
@@ -534,6 +571,7 @@ class GsbPortalClient(
             password = pending.password,
             otherDevicePolicy = OtherDevicePolicy.AUTO,
             maxRetries = 4,
+            allowInsecureSsl = allowInsecureSsl,
             progressCb = progressCb,
         )
         return if (res.outcome == LoginOutcome.CONNECTED || res.outcome == LoginOutcome.ALREADY_CONNECTED) {
@@ -546,11 +584,11 @@ class GsbPortalClient(
         }
     }
 
-    suspend fun endSession(timeoutSec: Long = 8L): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun endSession(timeoutSec: Long = 8L, allowInsecureSsl: Boolean = false): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val jar = MemoryCookieJar()
         try {
             val req = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
-            val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = true)
+            val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
             if (GsbPortalParser.pageHasLoginForm(resp.body)) {
                 return@withContext true to "Aktif bir GSB oturumu zaten yok."
             }
@@ -575,7 +613,7 @@ class GsbPortalClient(
                 .header("Origin", GsbPortalParser.BASE_URL)
                 .build()
 
-            val postResp = executeSafe(jar, postReq, timeoutSec, timeoutSec, followRedirects = false)
+            val postResp = executeSafe(jar, postReq, timeoutSec, timeoutSec, followRedirects = false, allowInsecureSsl = allowInsecureSsl)
             val low = postResp.body.lowercase(Locale.ROOT)
             if (postResp.code in 300..399 || (postResp.code == 200 && "<partial-response" in low && "<error" !in low)) {
                 log("ok", "GSB Wi-Fi oturumu güvenli şekilde sonlandırıldı.")
