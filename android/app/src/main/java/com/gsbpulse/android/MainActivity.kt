@@ -63,7 +63,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gsbpulse.android.data.UiMode
 import com.gsbpulse.android.portal.GsbPortalParser
-import com.gsbpulse.android.service.PulseAutoPilotService
 import com.gsbpulse.android.ui.screens.AccountsScreen
 import com.gsbpulse.android.ui.screens.AddAccountDialog
 import com.gsbpulse.android.ui.screens.DashboardScreen
@@ -152,9 +151,11 @@ private fun GsbPulseRoot(
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {
-        // Start foreground service even if notification denied on older OS; on API 33+ starts cleanly
-        PulseAutoPilotService.start(context)
+    ) { granted ->
+        engine.setNotificationQuotaEnabled(granted)
+        if (!granted) {
+            engine.showToast("Bildirim izni verilmedi — Ayarlar'dan izin verebilirsiniz.", isError = true)
+        }
     }
 
     fun requestWifiPermissions() {
@@ -169,26 +170,16 @@ private fun GsbPulseRoot(
     }
 
     fun toggleAutoPilot(enabled: Boolean) {
-        engine.updateSettings { it.copy(autoPilot = enabled) }
-        if (enabled) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                PulseAutoPilotService.start(context)
-            }
-            engine.showToast("Auto-Pilot arka plan servisi başlatıldı.")
-        } else {
-            PulseAutoPilotService.stop(context)
-            engine.showToast("Auto-Pilot durduruldu.")
-        }
+        engine.setAutoPilotEnabled(enabled)
     }
 
-    // Sync Foreground Service on startup if Auto-Pilot was enabled
-    LaunchedEffect(Unit) {
-        if (state.settings.autoPilot) {
-            PulseAutoPilotService.start(context)
+    fun toggleNotificationQuota(enabled: Boolean) {
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            engine.setNotificationQuotaEnabled(enabled)
         }
     }
 
@@ -363,6 +354,7 @@ private fun GsbPulseRoot(
                     onAddAccountClick = { showAddAccount = true },
                     onPolicyChange = { engine.setOtherDevicePolicy(it) },
                     onAutoPilotToggle = { toggleAutoPilot(it) },
+                    onNotificationQuotaToggle = { toggleNotificationQuota(it) },
                     onOpenDnsSettings = onOpenDnsSettings,
                     onOpenPortalBrowser = onOpenPortalBrowser,
                     onOpenAppSettings = openAppSettings,
@@ -376,6 +368,8 @@ private fun GsbPulseRoot(
                         state = state,
                         onConnect = { engine.connectNow() },
                         onEndSession = { engine.endSession() },
+                        onAutoPilotToggle = { toggleAutoPilot(it) },
+                        onNotificationQuotaToggle = { toggleNotificationQuota(it) },
                         onRunSpeedTest = { engine.runSpeedTest() },
                         onScheduleAutoLogout = { engine.scheduleAutoLogout(it) },
                         onOpenDnsSettings = onOpenDnsSettings,
@@ -407,6 +401,7 @@ private fun GsbPulseRoot(
                         onThemeChange = { engine.setTheme(it) },
                         onPolicyChange = { engine.setOtherDevicePolicy(it) },
                         onAutoPilotToggle = { toggleAutoPilot(it) },
+                        onNotificationQuotaToggle = { toggleNotificationQuota(it) },
                         onPeakHourToggle = { enabled -> engine.updateSettings { it.copy(peakHourMode = enabled) } },
                         onAllowInsecureSslToggle = { enabled ->
                             engine.updateSettings { it.copy(allowInsecureSsl = enabled) }

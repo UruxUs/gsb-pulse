@@ -155,6 +155,7 @@ fun SimpleModeScreen(
     onAddAccountClick: () -> Unit,
     onPolicyChange: (OtherDevicePolicy) -> Unit,
     onAutoPilotToggle: (Boolean) -> Unit,
+    onNotificationQuotaToggle: (Boolean) -> Unit,
     onOpenDnsSettings: () -> Unit,
     onOpenPortalBrowser: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -407,21 +408,21 @@ fun SimpleModeScreen(
                 HorizontalDivider(color = c.border)
                 Spacer(Modifier.height(10.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Otomatik Yeniden Bağlan (Auto-Pilot)", color = c.text1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text("GSB ağına geçince arka planda giriş yapar ve bildirim çubuğunda kotayı gösterir.", color = c.text2, fontSize = 11.sp)
-                    }
-                    Switch(
-                        checked = state.settings.autoPilot,
-                        onCheckedChange = onAutoPilotToggle,
-                        colors = SwitchDefaults.colors(checkedTrackColor = c.olive),
-                    )
-                }
+                SettingSwitchRow(
+                    title = "Otomatik Yeniden Bağlan (Auto-Pilot)",
+                    subtitle = "GSB ağına geçince veya bağlantı kopunca arka planda otomatik giriş yapar.",
+                    checked = state.settings.autoPilot,
+                    onCheckedChange = onAutoPilotToggle,
+                )
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = c.border)
+                Spacer(Modifier.height(10.dp))
+                SettingSwitchRow(
+                    title = "Canlı Kota Bildirimi",
+                    subtitle = "Yalnızca GSB ağına bağlıyken görünür; kaydırarak istediğiniz an silebilirsiniz.",
+                    checked = state.settings.showNotificationQuota,
+                    onCheckedChange = onNotificationQuotaToggle,
+                )
             }
         }
     }
@@ -434,6 +435,8 @@ fun DashboardScreen(
     state: PulseUiState,
     onConnect: () -> Unit,
     onEndSession: () -> Unit,
+    onAutoPilotToggle: (Boolean) -> Unit,
+    onNotificationQuotaToggle: (Boolean) -> Unit,
     onRunSpeedTest: () -> Unit,
     onScheduleAutoLogout: (Int) -> Unit,
     onOpenDnsSettings: () -> Unit,
@@ -605,6 +608,27 @@ fun DashboardScreen(
                     percentRemaining = social?.percentRemaining?.toFloat() ?: 0f,
                     accentColor = c.steel,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // Quick First-Screen Controls: Auto-Pilot & Dismissable GSB-Only Quota Notification
+        item {
+            TactileCard {
+                SettingSwitchRow(
+                    title = "Canlı Kota Bildirimi",
+                    subtitle = "Yalnızca GSB ağına bağlıyken görünür; kaydırarak kolayca silinebilir.",
+                    checked = state.settings.showNotificationQuota,
+                    onCheckedChange = onNotificationQuotaToggle,
+                )
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = c.border)
+                Spacer(Modifier.height(8.dp))
+                SettingSwitchRow(
+                    title = "Auto-Pilot (Otomatik Yeniden Bağlan)",
+                    subtitle = "GSB Wi-Fi'ye geçince veya oturum düşünce başka cihazı atmadan yeniden bağlanır.",
+                    checked = state.settings.autoPilot,
+                    onCheckedChange = onAutoPilotToggle,
                 )
             }
         }
@@ -1083,6 +1107,7 @@ fun SettingsScreen(
     onThemeChange: (AppTheme) -> Unit,
     onPolicyChange: (OtherDevicePolicy) -> Unit,
     onAutoPilotToggle: (Boolean) -> Unit,
+    onNotificationQuotaToggle: (Boolean) -> Unit,
     onPeakHourToggle: (Boolean) -> Unit,
     onAllowInsecureSslToggle: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1166,10 +1191,17 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
 
                 SettingSwitchRow(
-                    title = "Auto-Pilot & Bildirim Çubuğu Kotası",
-                    subtitle = "GSB Wi-Fi'ye bağlanınca otomatik oturum açar, kalan kotayı bildirimde canlı tutar.",
+                    title = "Auto-Pilot (Otomatik Bağlan & Kopunca Yenile)",
+                    subtitle = "GSB Wi-Fi'ye bağlanınca veya oturum düşünce başka cihazı atmadan otomatik giriş yapar.",
                     checked = state.settings.autoPilot,
                     onCheckedChange = onAutoPilotToggle,
+                )
+                Spacer(Modifier.height(8.dp))
+                SettingSwitchRow(
+                    title = "Bildirim Çubuğunda Canlı Kota",
+                    subtitle = "Yalnızca GSB ağına bağlıyken görünür; ağdan çıkınca otomatik gider ve her zaman kaydırılarak silinebilir.",
+                    checked = state.settings.showNotificationQuota,
+                    onCheckedChange = onNotificationQuotaToggle,
                 )
                 Spacer(Modifier.height(8.dp))
                 SettingSwitchRow(

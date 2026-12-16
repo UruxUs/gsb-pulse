@@ -1,6 +1,10 @@
 package com.gsbpulse.android.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import com.gsbpulse.android.BuildConfig
@@ -27,6 +31,8 @@ import com.gsbpulse.android.network.SpeedTester
 import com.gsbpulse.android.network.WifiNetworkBinder
 import com.gsbpulse.android.portal.GsbPortalClient
 import com.gsbpulse.android.radar.WifiRadarScanner
+import com.gsbpulse.android.service.PulseWifiJobService
+import com.gsbpulse.android.service.QuotaNotificationHelper
 import com.gsbpulse.android.vault.SecureVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +42,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -108,11 +116,100 @@ class PulseEngine(context: Context) {
     private var sslCooldownUntilMs: Long = 0L
     private var lastResumeRefreshMs: Long = 0L
     private var lowQuotaAlertedSession: Boolean = false
+    @Volatile
+    private var notificationDismissedByUser: Boolean = false
+
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     init {
         addLog("info", "GSB Pulse Android başlatıldı (Android Keystore ${if (vault.isHardwareEncrypted) "aktif" else "yedek"}).")
+        PulseWifiJobService.syncSchedule(appContext, vault.getSettings().autoPilot)
+        startNotificationObserver()
+        registerWifiWatcher()
         startLiveTicker()
         refreshNow(quiet = true)
+    }
+
+    private fun startNotificationObserver() {
+        scope.launch {
+            _state
+                .distinctUntilChangedBy { st ->
+                    listOf(
+                        st.overallStatus,
+                        st.busy,
+                        st.busyMessage,
+                        st.yieldedToOtherDevice,
+                        st.vpnBlocksQuota,
+                        st.wifi.connected,
+                        st.wifi.isGsbNetwork,
+                        st.internet.captivePortal,
+                        st.portal.authenticated,
+                        st.portal.reachable,
+                        st.portal.primaryPackage?.remainingMb?.toInt(),
+                        st.portal.primaryPackage?.totalMb?.toInt(),
+                        st.settings.showNotificationQuota,
+                    )
+                }
+                .collectLatest { st ->
+                    QuotaNotificationHelper.sync(appContext, st, notificationDismissedByUser)
+                }
+        }
+    }
+
+    private fun registerWifiWatcher() {
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notificationDismissedByUser = false
+                if (vault.getSettings().autoPilot) {
+                    onAutoPilotWifiTrigger(freshWifiConnect = true)
+                } else {
+                    refreshNow(quiet = true)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) &&
+                    vault.getSettings().autoPilot
+                ) {
+                    onAutoPilotWifiTrigger(freshWifiConnect = false)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                onWifiLost()
+            }
+        }
+        runCatching { connectivityManager.registerNetworkCallback(req, cb) }
+    }
+
+    fun onNotificationDismissedByUser() {
+        notificationDismissedByUser = true
+        QuotaNotificationHelper.cancel(appContext)
+    }
+
+    fun setAutoPilotEnabled(enabled: Boolean) {
+        updateSettings { it.copy(autoPilot = enabled) }
+        PulseWifiJobService.syncSchedule(appContext, enabled)
+        if (enabled) {
+            onAutoPilotWifiTrigger(freshWifiConnect = false)
+            showToast("Auto-Pilot açıldı — GSB bağlantısı kopunca otomatik yenilenecek.")
+        } else {
+            showToast("Auto-Pilot kapatıldı.")
+        }
+    }
+
+    fun setNotificationQuotaEnabled(enabled: Boolean) {
+        updateSettings { it.copy(showNotificationQuota = enabled) }
+        notificationDismissedByUser = false
+        QuotaNotificationHelper.sync(appContext, _state.value, userDismissed = false)
+        showToast(
+            if (enabled) "Canlı kota bildirimi açıldı (yalnızca GSB Wi-Fi'de görünür)."
+            else "Canlı kota bildirimi kapatıldı.",
+        )
     }
 
     private fun startLiveTicker() {
@@ -285,6 +382,16 @@ class PulseEngine(context: Context) {
             }
             if (rapidDropDetected) {
                 addLog("warn", "Hızlı oturum düşüşü algılandı (muhtemel cihaz çakışması); Auto-Pilot paslaşmayı önlemek için duraklatıldı.")
+            } else if (settings.autoPilot &&
+                !portal.authenticated &&
+                !probe.online &&
+                wifi.connected &&
+                (wifi.isGsbNetwork || probe.captivePortal || portal.reachable) &&
+                !_state.value.yieldedToOtherDevice &&
+                !isSslCertErr
+            ) {
+                // Session dropped while still connected to GSB Wi-Fi -> Auto-Pilot reconnect!
+                onAutoPilotWifiTrigger(freshWifiConnect = false)
             }
             if (!quiet) {
                 when {
@@ -302,14 +409,22 @@ class PulseEngine(context: Context) {
 
     fun connectNow(silent: Boolean = false, source: String = "user") {
         scope.launch {
-            if (_state.value.busy) return@launch
+            connectNowSuspend(silent = silent, source = source)
+        }
+    }
 
-            val creds = vault.getActiveCredentials()
-            if (creds == null) {
-                if (!silent) showToast("Önce Hesaplar bölümünden GSB hesabınızı ekleyin.", isError = true)
-                addLog("warn", "Kayıtlı hesap bulunmadığı için giriş başlatılamadı.")
-                return@launch
-            }
+    private suspend fun connectNowSuspend(silent: Boolean = false, source: String = "user") {
+        if (_state.value.busy) return
+        if (source == "user") {
+            notificationDismissedByUser = false
+        }
+
+        val creds = vault.getActiveCredentials()
+        if (creds == null) {
+            if (!silent) showToast("Önce Hesaplar bölümünden GSB hesabınızı ekleyin.", isError = true)
+            addLog("warn", "Kayıtlı hesap bulunmadığı için giriş başlatılamadı.")
+            return
+        }
             val (accId, tc, pw) = creds
             val settings = vault.getSettings()
             val isAutoPilot = source == "autopilot"
@@ -408,16 +523,22 @@ class PulseEngine(context: Context) {
                     isError = res.outcome !in setOf(LoginOutcome.CONNECTED, LoginOutcome.ALREADY_CONNECTED, LoginOutcome.NEEDS_KICK_CONFIRMATION, LoginOutcome.OTHER_DEVICE_CONNECTED),
                 )
             }
-        }
     }
 
     /**
-     * Triggered by Auto-Pilot Foreground Service when Wi-Fi connects to GSBWIFI.
+     * Triggered by Auto-Pilot (NetworkCallback / periodic ticker / JobScheduler) when on GSB Wi-Fi.
      */
     fun onAutoPilotWifiTrigger(freshWifiConnect: Boolean = false) {
+        scope.launch {
+            runAutoPilotCheckSuspend(freshWifiConnect = freshWifiConnect)
+        }
+    }
+
+    suspend fun runAutoPilotCheckSuspend(freshWifiConnect: Boolean = false) {
         val now = System.currentTimeMillis()
         if (freshWifiConnect) {
-            // User walked away & reconnected to Wi-Fi fresh -> clear old yielded pause
+            // User walked away & reconnected to Wi-Fi fresh -> clear old yielded pause & dismissal
+            notificationDismissedByUser = false
             _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "") }
         }
         if (_state.value.yieldedToOtherDevice) return
@@ -426,24 +547,32 @@ class PulseEngine(context: Context) {
         val settings = vault.getSettings()
         if (!settings.autoPilot) return
 
-        scope.launch {
-            val wifi = binder.getWifiInfoState()
-            if (!wifi.connected) return@launch
-            val probe = binder.probeInternet()
-            if (probe.online) {
-                refreshNow(quiet = true)
-                return@launch
-            }
-            if (wifi.isGsbNetwork || probe.captivePortal) {
-                lastAutoPilotAttemptMs = System.currentTimeMillis()
-                addLog("info", "Auto-Pilot: GSB ağı algılandı, başka cihazı atmadan giriş kontrol ediliyor…")
-                connectNow(silent = true, source = "autopilot")
-            }
+        val wifi = binder.getWifiInfoState()
+        if (!wifi.connected) {
+            QuotaNotificationHelper.cancel(appContext)
+            return
+        }
+        val probe = binder.probeInternet()
+        if (probe.online) {
+            refreshNow(quiet = true)
+            return
+        }
+        if (wifi.isGsbNetwork || probe.captivePortal) {
+            lastAutoPilotAttemptMs = System.currentTimeMillis()
+            addLog("info", "Auto-Pilot: GSB ağı / oturum düşüşü algılandı, başka cihazı atmadan yeniden bağlanılıyor…")
+            connectNowSuspend(silent = true, source = "autopilot")
+        } else {
+            QuotaNotificationHelper.cancel(appContext)
         }
     }
 
     fun onWifiLost() {
+        notificationDismissedByUser = false
+        QuotaNotificationHelper.cancel(appContext)
         _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "") }
+        if (vault.getSettings().autoPilot) {
+            PulseWifiJobService.scheduleNextWifiWakeup(appContext)
+        }
         refreshNow(quiet = true)
     }
 
@@ -498,6 +627,8 @@ class PulseEngine(context: Context) {
 
     fun endSession() {
         scope.launch {
+            notificationDismissedByUser = true
+            QuotaNotificationHelper.cancel(appContext)
             val allowInsecure = vault.getSettings().allowInsecureSsl
             _state.update { it.copy(busy = true, busyMessage = "GSB oturumu kapatılıyor…") }
             val (ok, msg) = portalClient.endSession(allowInsecureSsl = allowInsecure)

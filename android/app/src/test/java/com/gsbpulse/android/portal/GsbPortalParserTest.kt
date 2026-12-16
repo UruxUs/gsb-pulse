@@ -219,4 +219,28 @@ class GsbPortalParserTest {
         }
         assertTrue("Expected untrusted chain to be strictly rejected", rejected)
     }
+
+    @Test
+    fun notificationOnlyAllowedOnConfirmedGsbNetwork() {
+        val noWifi = com.gsbpulse.android.engine.PulseUiState(
+            wifi = com.gsbpulse.android.data.WifiInfoState(connected = false),
+        )
+        val homeWifi = com.gsbpulse.android.engine.PulseUiState(
+            wifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "EvWiFi", isGsbNetwork = false),
+            internet = com.gsbpulse.android.data.InternetProbe(online = true, captivePortal = false),
+            portal = com.gsbpulse.android.data.PortalStatus(reachable = false, authenticated = false),
+        )
+        val gsbWifi = com.gsbpulse.android.engine.PulseUiState(
+            wifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "GSBWIFI", isGsbNetwork = true),
+        )
+        val gsbAuthNoSsid = com.gsbpulse.android.engine.PulseUiState(
+            wifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "", isGsbNetwork = false),
+            portal = com.gsbpulse.android.data.PortalStatus(reachable = true, authenticated = true),
+        )
+
+        assertFalse(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(noWifi))
+        assertFalse(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(homeWifi))
+        assertTrue(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(gsbWifi))
+        assertTrue(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(gsbAuthNoSsid))
+    }
 }
