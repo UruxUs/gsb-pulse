@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Wi-Fi Arc (Warm Ivory) -->
+    <path
+        android:pathData="M29,46 A34,34 0 0,1 79,46"
+        android:strokeWidth="5.2"
+        android:strokeColor="#F0ECE0"
+        android:strokeLineCap="round" />
+    <!-- Inner Wi-Fi Arc (Mint Green) -->
+    <path
+        android:pathData="M38,54 A22,22 0 0,1 70,54"
+        android:strokeWidth="4.6"
+        android:strokeColor="#A7F3D0"
+        android:strokeLineCap="round" />
+    <!-- Center Signal Dot -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,59 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+    <!-- ECG Pulse Wave -->
+    <path
+        android:pathData="M25,70 L39,70 L45,58 L52,81 L60,54 L66,74 L71,70 L83,70"
+        android:strokeWidth="4.8"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
