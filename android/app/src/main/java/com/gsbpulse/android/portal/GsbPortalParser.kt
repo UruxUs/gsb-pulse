@@ -37,6 +37,8 @@ object GsbPortalParser {
     private val HEAD_TAG_RE = Regex("""<head[^>]*>.*?</head>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val VERSION_RE = Regex("""^\d+\.\d+\.\d+""")
     private val MB_SUFFIX_RE = Regex("""\s*mb\s*$""", RegexOption.IGNORE_CASE)
+    private val GB_SUFFIX_RE = Regex("""\s*gb\s*$""", RegexOption.IGNORE_CASE)
+    private val HMS_RE = Regex("""\b(\d{1,3}):(\d{2})(?::(\d{2}))?\b""")
 
     private val CAPTCHA_MARKERS = listOf(
         "captcha",
@@ -77,11 +79,17 @@ object GsbPortalParser {
     }
 
     private fun normalizeLabel(raw: String?): String =
-        cleanText(raw).lowercase(Locale.ROOT).trimEnd(':').trim()
+        cleanText(raw)
+            .lowercase(Locale.ROOT)
+            .replace("\u0307", "") // Fix Turkish uppercase İ -> i + combining dot above
+            .trimEnd(':')
+            .trim()
 
     fun parseNumber(raw: String?): Double? {
         var s = cleanText(raw)
-        s = MB_SUFFIX_RE.replace(s, "").trim()
+        val isGb = GB_SUFFIX_RE.containsMatchIn(s)
+        s = GB_SUFFIX_RE.replace(s, "")
+        s = MB_SUFFIX_RE.replace(s, "").replace(" ", "").trim()
         if (s.isEmpty()) return null
         if (',' in s && '.' in s) {
             s = if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
@@ -93,11 +101,12 @@ object GsbPortalParser {
             s = s.replace(',', '.')
         }
         val v = s.toDoubleOrNull() ?: return null
-        return if (v >= 0.0) v else null
+        if (v < 0.0) return null
+        return if (isGb) v * 1024.0 else v
     }
 
     fun parseDurationSeconds(raw: String?): Int {
-        val text = cleanText(raw).lowercase(Locale.ROOT)
+        val text = cleanText(raw).lowercase(Locale.ROOT).replace("\u0307", "")
         if (text.isEmpty()) return 0
         val isTurkish = listOf("gün", "gun", "gn", "saat", "sa", "dk", "dakika", "sn", "saniye")
             .any { it in text }
@@ -131,7 +140,21 @@ object GsbPortalParser {
                 secs = it.groupValues[1].toIntOrNull() ?: 0
             }
         }
-        return days * 86400 + hours * 3600 + mins * 60 + secs
+        val total = days * 86400 + hours * 3600 + mins * 60 + secs
+        if (total > 0) return total
+
+        // Fallback for HH:MM:SS or MM:SS clock-style session timers
+        HMS_RE.find(text)?.let { m ->
+            val p1 = m.groupValues[1].toIntOrNull() ?: 0
+            val p2 = m.groupValues[2].toIntOrNull() ?: 0
+            val p3Str = m.groupValues[3]
+            return if (p3Str.isNotEmpty()) {
+                p1 * 3600 + p2 * 60 + (p3Str.toIntOrNull() ?: 0)
+            } else {
+                p1 * 60 + p2
+            }
+        }
+        return 0
     }
 
     private fun parseHtmlDoc(pageHtml: String): Document {
@@ -315,23 +338,29 @@ object GsbPortalParser {
             when (label) {
                 "session time", "oturum süresi", "oturum suresi" -> sessionTimeText = value
                 "login time", "login zamanı", "login zamani", "giriş zamanı", "giris zamani", "giriş saati" -> loginTime = value
-                "package type", "paket tipi" -> {
+                "package type", "paket tipi", "kota tipi", "paket adı", "paket adi", "tarife" -> {
                     flush()
                     curType = value.ifEmpty { "Genel" }
                 }
-                else -> if (curType != null) {
-                    when (label) {
-                        "total quota (mb)", "total quota", "toplam kota (mb)", "toplam kota" -> {
-                            parseNumber(value)?.let { curTotal = it }
-                        }
-                        "total remaining quota (mb)", "total remaining quota", "remaining quota (mb)",
-                        "toplam kalan kota (mb)", "toplam kalan kota", "kalan kota (mb)", "kalan kota" -> {
-                            parseNumber(value)?.let { curRemaining = it }
-                        }
-                        "start date", "başlangıç tarihi", "baslangic tarihi" -> curStart = value
-                        "expiration date", "end date", "sona erme tarihi", "son erme tarihi", "bitiş tarihi" -> curEnd = value
-                        "remaining quota time", "remaining time", "kalan kota zamanı", "kalan kota zamani" -> curRemTime = value
-                    }
+                "total quota (mb)", "total quota (gb)", "total quota", "toplam kota (mb)", "toplam kota (gb)", "toplam kota" -> {
+                    if (curType == null) curType = "Genel"
+                    parseNumber(value)?.let { curTotal = it }
+                }
+                "total remaining quota (mb)", "total remaining quota (gb)", "total remaining quota",
+                "remaining quota (mb)", "remaining quota (gb)", "remaining quota",
+                "toplam kalan kota (mb)", "toplam kalan kota (gb)", "toplam kalan kota",
+                "kalan kota (mb)", "kalan kota (gb)", "kalan kota" -> {
+                    if (curType == null) curType = "Genel"
+                    parseNumber(value)?.let { curRemaining = it }
+                }
+                "start date", "başlangıç tarihi", "baslangic tarihi" -> {
+                    if (curType != null) curStart = value
+                }
+                "expiration date", "end date", "sona erme tarihi", "son erme tarihi", "bitiş tarihi", "bitis tarihi" -> {
+                    if (curType != null) curEnd = value
+                }
+                "remaining quota time", "remaining time", "kalan kota zamanı", "kalan kota zamani", "kalan süre", "kalan sure" -> {
+                    if (curType != null) curRemTime = value
                 }
             }
         }

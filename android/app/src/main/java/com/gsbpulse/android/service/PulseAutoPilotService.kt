@@ -27,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -75,9 +76,23 @@ class PulseAutoPilotService : Service() {
         registerWifiWatcher()
 
         serviceScope.launch {
-            engine.state.collectLatest { st ->
-                notifManager.notify(NOTIF_ID, buildNotification(st))
-            }
+            // Only refresh the foreground notification when visible notification fields change
+            // (prevents 60x/min notify() spam from 1-second liveSessionSeconds ticks!)
+            engine.state
+                .distinctUntilChangedBy { st ->
+                    listOf(
+                        st.overallStatus,
+                        st.busy,
+                        st.busyMessage,
+                        st.yieldedToOtherDevice,
+                        st.wifi.ssid,
+                        st.portal.primaryPackage?.remainingMb?.toInt(),
+                        st.portal.primaryPackage?.totalMb?.toInt(),
+                    )
+                }
+                .collectLatest { st ->
+                    notifManager.notify(NOTIF_ID, buildNotification(st))
+                }
         }
         // Periodic lightweight quota sync while Auto-Pilot service is active (every 4 minutes)
         serviceScope.launch {
@@ -112,6 +127,13 @@ class PulseAutoPilotService : Service() {
         wifiCallback = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    // Required on Android 15 (API 35) for foregroundServiceType="dataSync" (6h/24h quota)
+    // to stop gracefully instead of throwing RemoteServiceException.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

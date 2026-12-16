@@ -186,10 +186,10 @@ class GsbPortalClient(
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.7,en;q=0.5")
 
-    suspend fun fetchStatus(timeoutSec: Long = 6L, allowInsecureSsl: Boolean = false): PortalStatus = withContext(Dispatchers.IO) {
+    suspend fun fetchStatus(timeoutSec: Long = 7L, allowInsecureSsl: Boolean = false): PortalStatus = withContext(Dispatchers.IO) {
         val jar = MemoryCookieJar()
         try {
-            val req = baseHeaders(Request.Builder().url("${GsbPortalParser.BASE_URL}/")).get().build()
+            val req = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
             val resp = executeSafe(jar, req, timeoutSec, timeoutSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
             if (!GsbPortalParser.isSameHost(resp.finalUrl)) {
                 return@withContext PortalStatus(reachable = false, authenticated = false, error = "Portal farklı adrese yönlendirdi.")
@@ -197,13 +197,27 @@ class GsbPortalClient(
             if (resp.code >= 400) {
                 return@withContext PortalStatus(reachable = true, authenticated = false, error = "HTTP ${resp.code}")
             }
-            GsbPortalParser.parseIndexPage(resp.body)
+            val parsed = GsbPortalParser.parseIndexPage(resp.body)
+            if (parsed.authenticated && parsed.packages.isEmpty()) {
+                // Some dorm nodes render index shell before quota rows populate; retry once cleanly
+                delay(650L)
+                runCatching {
+                    val req2 = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
+                    val r2 = executeSafe(jar, req2, timeoutSec, timeoutSec, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
+                    val p2 = GsbPortalParser.parseIndexPage(r2.body)
+                    if (p2.authenticated && p2.packages.isNotEmpty()) return@withContext p2
+                }
+            }
+            parsed
         } catch (e: SSLException) {
             if (GsbPortalParser.isCertificateVerificationError(e)) {
+                val detail = lastSslErrorDetail.ifBlank {
+                    GsbTrustManager.formatDiagnostic(e, strictTrustManager.lastRejectedCertSummary)
+                }
                 PortalStatus(
                     reachable = false,
                     authenticated = false,
-                    error = "Portal SSL sertifikası doğrulanamadı (Ayarlar'dan yedek SSL modunu inceleyebilirsiniz).",
+                    error = "SSL_CERT_ERROR:$detail",
                 )
             } else {
                 PortalStatus(
@@ -515,8 +529,17 @@ class GsbPortalClient(
                     )
                 }
 
-                val parsed = GsbPortalParser.parseIndexPage(body)
+                var parsed = GsbPortalParser.parseIndexPage(body)
                 if (parsed.authenticated) {
+                    if (parsed.packages.isEmpty()) {
+                        delay(700L)
+                        runCatching {
+                            val rq = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
+                            val rs = executeSafe(jar, rq, 6L, 6L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
+                            val p2 = GsbPortalParser.parseIndexPage(rs.body)
+                            if (p2.authenticated && p2.packages.isNotEmpty()) parsed = p2
+                        }
+                    }
                     val msg = if (kickedAlready) {
                         "Diğer cihaz çıkarıldı ve GSB Wi-Fi bağlantısı kuruldu!"
                     } else {
@@ -533,8 +556,17 @@ class GsbPortalClient(
 
                 val verifyReq = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
                 val verifyResp = executeSafe(jar, verifyReq, 5L, 5L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
-                val parsedVerify = GsbPortalParser.parseIndexPage(verifyResp.body)
+                var parsedVerify = GsbPortalParser.parseIndexPage(verifyResp.body)
                 if (parsedVerify.authenticated) {
+                    if (parsedVerify.packages.isEmpty()) {
+                        delay(700L)
+                        runCatching {
+                            val rq = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
+                            val rs = executeSafe(jar, rq, 6L, 6L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
+                            val p2 = GsbPortalParser.parseIndexPage(rs.body)
+                            if (p2.authenticated && p2.packages.isNotEmpty()) parsedVerify = p2
+                        }
+                    }
                     val msg = if (kickedAlready) {
                         "Diğer cihaz çıkarıldı ve GSB Wi-Fi bağlantısı kuruldu!"
                     } else {

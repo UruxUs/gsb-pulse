@@ -76,6 +76,29 @@ class GsbPortalParserTest {
     fun parsesDurationBothTurkishAndEnglish() {
         assertEquals(15 * 86400 + 22 * 3600 + 10 * 60, GsbPortalParser.parseDurationSeconds("15 gn 22 sa 10 dk"))
         assertEquals(2 * 3600 + 15 * 60 + 40, GsbPortalParser.parseDurationSeconds("0 Day 2 h 15 m 40 s"))
+        assertEquals(1 * 3600 + 2 * 60 + 3, GsbPortalParser.parseDurationSeconds("01:02:03"))
+        assertEquals(12 * 60 + 34, GsbPortalParser.parseDurationSeconds("12:34"))
+    }
+
+    @Test
+    fun parsesQuotaWithoutPackageTypeHeaderAndHandlesTurkishCapitalIAndGb() {
+        val html = """
+            <html><body>
+              <div id="mainPanel:kota">
+                <table>
+                  <tr><td>OTURUM SÜRESİ:</td><td>00:15:30</td></tr>
+                  <tr><td>Toplam Kota (GB)</td><td>32 GB</td></tr>
+                  <tr><td>Kalan Kota (MB)</td><td>12 288 MB</td></tr>
+                </table>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val st = GsbPortalParser.parseIndexPage(html)
+        assertTrue(st.authenticated)
+        assertEquals(930, st.sessionSeconds)
+        assertEquals(1, st.packages.size)
+        assertEquals(32768.0, st.packages[0].totalMb, 0.01)
+        assertEquals(12288.0, st.packages[0].remainingMb, 0.01)
     }
 
     @Test

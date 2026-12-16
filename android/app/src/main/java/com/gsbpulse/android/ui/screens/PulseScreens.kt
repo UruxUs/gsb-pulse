@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radar
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gsbpulse.android.data.AccessPointItem
+import com.gsbpulse.android.data.AccountSafe
 import com.gsbpulse.android.data.AppTheme
 import com.gsbpulse.android.data.OtherDevicePolicy
 import com.gsbpulse.android.data.OverallStatus
@@ -158,6 +160,7 @@ fun SimpleModeScreen(
     onOpenAppSettings: () -> Unit,
     onEnableInsecureSslAndRetry: () -> Unit,
     onCopyDiagnostics: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -301,6 +304,20 @@ fun SimpleModeScreen(
             }
         }
 
+        if (state.vpnBlocksQuota) {
+            item {
+                VpnQuotaHintCard(onRefresh = onRefresh)
+            }
+        }
+
+        if (!state.portal.authenticated && !state.dnsBlocksQuota && !state.vpnBlocksQuota &&
+            !state.sslErrorActive && state.wifi.connected && state.portal.error.isNotBlank()
+        ) {
+            item {
+                PortalErrorHintCard(errorText = state.portal.error, onRefresh = onRefresh)
+            }
+        }
+
         if (state.captchaNeeded) {
             item {
                 CaptchaAlertCard(onOpenBrowser = onOpenPortalBrowser)
@@ -425,6 +442,7 @@ fun DashboardScreen(
     onOpenAppSettings: () -> Unit,
     onEnableInsecureSslAndRetry: () -> Unit,
     onCopyDiagnostics: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -550,6 +568,14 @@ fun DashboardScreen(
         if (state.dnsBlocksQuota) {
             item { DnsHintCard(state.wifi.privateDnsServer, onOpenDnsSettings) }
         }
+        if (state.vpnBlocksQuota) {
+            item { VpnQuotaHintCard(onRefresh = onRefresh) }
+        }
+        if (!state.portal.authenticated && !state.dnsBlocksQuota && !state.vpnBlocksQuota &&
+            !state.sslErrorActive && state.wifi.connected && state.portal.error.isNotBlank()
+        ) {
+            item { PortalErrorHintCard(errorText = state.portal.error, onRefresh = onRefresh) }
+        }
         if (state.captchaNeeded) {
             item { CaptchaAlertCard(onOpenPortalBrowser) }
         }
@@ -635,6 +661,10 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                if (st.error.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(st.error, color = c.crimson, fontSize = 11.sp)
+                }
             }
         }
 
@@ -643,9 +673,14 @@ fun DashboardScreen(
             TactileCard {
                 Text("Otomatik Çıkış Zamanlayıcısı", color = c.text1, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    if (state.autoLogoutAtMs != null) "Zamanlayıcı aktif — süre dolunca oturum kapanacak."
-                    else "Uyurken ya da bilgisayara geçerken oturumu otomatik kapatın.",
-                    color = c.text2,
+                    if (state.autoLogoutAtMs != null) {
+                        val rem = state.autoLogoutRemainingSec
+                        if (rem != null) "Zamanlayıcı aktif — Kalan: ${formatDurationHms(rem)}"
+                        else "Zamanlayıcı aktif — süre dolunca oturum kapanacak."
+                    } else {
+                        "Uyurken ya da bilgisayara geçerken oturumu otomatik kapatın."
+                    },
+                    color = if (state.autoLogoutAtMs != null) c.brass else c.text2,
                     fontSize = 11.sp,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -933,6 +968,7 @@ fun AccountsScreen(
     state: PulseUiState,
     onAddClick: () -> Unit,
     onSelectAccount: (String) -> Unit,
+    onEditAccount: (AccountSafe) -> Unit,
     onDeleteAccount: (String) -> Unit,
 ) {
     val c = LocalPulseColors.current
@@ -1024,8 +1060,13 @@ fun AccountsScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { onDeleteAccount(acc.id) }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Sil", tint = c.crimson)
+                    Row {
+                        IconButton(onClick = { onEditAccount(acc) }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Düzenle", tint = c.text2)
+                        }
+                        IconButton(onClick = { onDeleteAccount(acc.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Sil", tint = c.crimson)
+                        }
                     }
                 }
             }
@@ -1338,6 +1379,52 @@ private fun TelemetryMiniBox(
 }
 
 @Composable
+private fun VpnQuotaHintCard(onRefresh: () -> Unit) {
+    val c = LocalPulseColors.current
+    TactileCard(accentBarColor = c.brass, borderColor = c.brass.copy(alpha = 0.7f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Dns, null, tint = c.brass, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("VPN / WARP / ByeDPI Kotayı Gizliyor Olabilir", color = c.brass, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Telefonunuzda aktif bir VPN veya yerel DNS/DPI uygulaması varken internet çalışır ancak wifi.gsb.gov.tr kota sayfası okunamayabilir. Kotayı görmek için geçici duraklatıp Yenile'ye dokunabilirsiniz.",
+            color = c.text2,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onRefresh,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, c.brass),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("Tekrar Kontrol Et", color = c.brass, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun PortalErrorHintCard(errorText: String, onRefresh: () -> Unit) {
+    val c = LocalPulseColors.current
+    TactileCard(accentBarColor = c.steel, borderColor = c.borderStrong) {
+        Text("Portal / Kota Bilgisi Alınamadı", color = c.text1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(errorText, color = c.text2, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onRefresh,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, c.borderStrong),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("Yenile", color = c.text1, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
 private fun DnsHintCard(serverName: String, onOpenSettings: () -> Unit) {
     val c = LocalPulseColors.current
     TactileCard(accentBarColor = c.brass, borderColor = c.brass.copy(alpha = 0.7f)) {
@@ -1607,13 +1694,15 @@ fun KickConfirmDialog(
 
 @Composable
 fun AddAccountDialog(
+    editingAccount: AccountSafe? = null,
     onSave: (label: String, tc: String, password: String) -> String?,
     onDismiss: () -> Unit,
 ) {
     val c = LocalPulseColors.current
-    var label by remember { mutableStateOf("") }
-    var tc by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val isEdit = editingAccount != null
+    var label by remember(editingAccount?.id) { mutableStateOf(editingAccount?.label.orEmpty()) }
+    var tc by remember(editingAccount?.id) { mutableStateOf("") }
+    var password by remember(editingAccount?.id) { mutableStateOf("") }
     var showPw by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -1630,11 +1719,12 @@ fun AddAccountDialog(
         onDismissRequest = onDismiss,
         containerColor = c.bgPanel,
         titleContentColor = c.text1,
-        title = { Text("Yeni GSB Hesabı Ekle", fontWeight = FontWeight.Bold) },
+        title = { Text(if (isEdit) "GSB Hesabını Düzenle" else "Yeni GSB Hesabı Ekle", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Bilgileriniz yalnızca bu telefonda Android Keystore ile şifrelenerek saklanır.",
+                    if (isEdit) "Değiştirmek istemediğiniz TC veya şifre alanını boş bırakabilirsiniz."
+                    else "Bilgileriniz yalnızca bu telefonda Android Keystore ile şifrelenerek saklanır.",
                     color = c.text2,
                     fontSize = 12.sp,
                 )
@@ -1649,7 +1739,12 @@ fun AddAccountDialog(
                 OutlinedTextField(
                     value = tc,
                     onValueChange = { if (it.length <= 11 && it.all(Char::isDigit)) tc = it },
-                    label = { Text("T.C. Kimlik Numarası (11 hane)") },
+                    label = {
+                        Text(
+                            if (isEdit) "Yeni T.C. Kimlik (Boş = Değişmez)"
+                            else "T.C. Kimlik Numarası (11 hane)"
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = tfColors,
@@ -1658,7 +1753,12 @@ fun AddAccountDialog(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("GSB Wi-Fi Şifresi") },
+                    label = {
+                        Text(
+                            if (isEdit) "Yeni GSB Wi-Fi Şifresi (Boş = Değişmez)"
+                            else "GSB Wi-Fi Şifresi"
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -1686,7 +1786,7 @@ fun AddAccountDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = c.olive, contentColor = c.primaryButtonFg),
             ) {
-                Text("Şifreli Kaydet", fontWeight = FontWeight.Bold)
+                Text(if (isEdit) "Güncelle" else "Şifreli Kaydet", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

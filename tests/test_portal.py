@@ -351,6 +351,25 @@ SSID 1 : GSBWIFI
             snap = eng.get_snapshot()
             self.assertTrue(snap["yielded_to_other_device"])
 
+    def test_parser_resilience_turkish_i_gb_and_hms(self) -> None:
+        html = """
+        <html><body>
+          <div id="mainPanel:kota">
+            <table>
+              <tr><td>OTURUM SÜRESİ:</td><td>00:15:30</td></tr>
+              <tr><td>Toplam Kota (GB)</td><td>32 GB</td></tr>
+              <tr><td>Kalan Kota (MB)</td><td>12 288 MB</td></tr>
+            </table>
+          </div>
+        </body></html>
+        """
+        st = parse_index_page(html)
+        self.assertTrue(st.authenticated)
+        self.assertEqual(st.session_seconds, 930)
+        self.assertEqual(len(st.packages), 1)
+        self.assertAlmostEqual(st.packages[0].total_mb, 32768.0, places=1)
+        self.assertAlmostEqual(st.packages[0].remaining_mb, 12288.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

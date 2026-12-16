@@ -124,6 +124,7 @@ data class WifiInfoState(
     val isGsbNetwork: Boolean = false,
     val privateDnsActive: Boolean = false,
     val privateDnsServer: String = "",
+    val vpnActive: Boolean = false,
     val dnsServers: List<String> = emptyList(),
     val hasWifiNetworkHandle: Boolean = false,
 )

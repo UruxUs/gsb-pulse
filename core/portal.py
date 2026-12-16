@@ -215,12 +215,13 @@ def _clean_text(s: str) -> str:
 
 
 def _normalize_label(s: str) -> str:
-    return _clean_text(s).lower().rstrip(":").strip()
+    return _clean_text(s).lower().replace("\u0307", "").rstrip(":").strip()
 
 
 def parse_number(raw: str) -> float | None:
     s = _clean_text(raw)
-    s = re.sub(r"\s*mb\s*$", "", s, flags=re.IGNORECASE).strip()
+    is_gb = bool(re.search(r"\bgb\s*$", s, flags=re.IGNORECASE))
+    s = re.sub(r"\s*(?:mb|gb)\s*$", "", s, flags=re.IGNORECASE).replace(" ", "").strip()
     if not s:
         return None
     if "," in s and "." in s:
@@ -232,14 +233,16 @@ def parse_number(raw: str) -> float | None:
         s = s.replace(",", ".")
     try:
         val = float(s)
-        return val if val >= 0 else None
+        if val < 0:
+            return None
+        return val * 1024.0 if is_gb else val
     except ValueError:
         return None
 
 
 def parse_duration_seconds(raw: str) -> int:
-    """Parse '0 Day 2 h 15 m 40 s' or '15 Gün 23 s 36 dk 24 sn' into seconds."""
-    text = _clean_text(raw).lower()
+    """Parse '0 Day 2 h 15 m 40 s', '15 Gün 23 s 36 dk 24 sn', or '01:15:30' into seconds."""
+    text = _clean_text(raw).lower().replace("\u0307", "")
     if not text:
         return 0
     is_turkish = any(tok in text for tok in ("gün", "gun", "gn", "saat", "sa", "dk", "dakika", "sn", "saniye"))
@@ -267,7 +270,14 @@ def parse_duration_seconds(raw: str) -> int:
         m = re.search(r"(\d+)\s*(?:secs?|seconds?|s\b)", text)
         if m:
             secs = int(m.group(1))
-    return days * 86400 + hours * 3600 + mins * 60 + secs
+    total = days * 86400 + hours * 3600 + mins * 60 + secs
+    if total > 0:
+        return total
+    m_hms = re.search(r"\b(\d{1,3}):(\d{2})(?::(\d{2}))?\b", text)
+    if m_hms:
+        p1, p2, p3 = int(m_hms.group(1)), int(m_hms.group(2)), m_hms.group(3)
+        return p1 * 3600 + p2 * 60 + int(p3) if p3 is not None else p1 * 60 + p2
+    return 0
 
 
 _XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
@@ -402,31 +412,40 @@ def parse_index_page(page_html: str) -> PortalStatus:
             session_time_text = val
         elif label in ("login time", "login zamanı", "login zamani", "giriş zamanı", "giris zamani", "giriş saati"):
             login_time = val
-        elif label in ("package type", "paket tipi"):
+        elif label in ("package type", "paket tipi", "kota tipi", "paket adı", "paket adi", "tarife"):
             _flush()
             current = {"package_type": val or "Genel"}
+        elif label in ("total quota (mb)", "total quota (gb)", "total quota", "toplam kota (mb)", "toplam kota (gb)", "toplam kota"):
+            if current is None:
+                current = {"package_type": "Genel"}
+            n = parse_number(val)
+            if n is not None:
+                current["total_mb"] = n
+        elif label in (
+            "total remaining quota (mb)",
+            "total remaining quota (gb)",
+            "total remaining quota",
+            "remaining quota (mb)",
+            "remaining quota (gb)",
+            "remaining quota",
+            "toplam kalan kota (mb)",
+            "toplam kalan kota (gb)",
+            "toplam kalan kota",
+            "kalan kota (mb)",
+            "kalan kota (gb)",
+            "kalan kota",
+        ):
+            if current is None:
+                current = {"package_type": "Genel"}
+            n = parse_number(val)
+            if n is not None:
+                current["remaining_mb"] = n
         elif current is not None:
-            if label in ("total quota (mb)", "total quota", "toplam kota (mb)", "toplam kota"):
-                n = parse_number(val)
-                if n is not None:
-                    current["total_mb"] = n
-            elif label in (
-                "total remaining quota (mb)",
-                "total remaining quota",
-                "remaining quota (mb)",
-                "toplam kalan kota (mb)",
-                "toplam kalan kota",
-                "kalan kota (mb)",
-                "kalan kota",
-            ):
-                n = parse_number(val)
-                if n is not None:
-                    current["remaining_mb"] = n
-            elif label in ("start date", "başlangıç tarihi", "baslangic tarihi"):
+            if label in ("start date", "başlangıç tarihi", "baslangic tarihi"):
                 current["start_date"] = val
-            elif label in ("expiration date", "end date", "sona erme tarihi", "son erme tarihi", "bitiş tarihi"):
+            elif label in ("expiration date", "end date", "sona erme tarihi", "son erme tarihi", "bitiş tarihi", "bitis tarihi"):
                 current["end_date"] = val
-            elif label in ("remaining quota time", "remaining time", "kalan kota zamanı", "kalan kota zamani"):
+            elif label in ("remaining quota time", "remaining time", "kalan kota zamanı", "kalan kota zamani", "kalan süre", "kalan sure"):
                 current["remaining_time"] = val
 
     _flush()

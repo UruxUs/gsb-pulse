@@ -142,11 +142,12 @@ class WifiRadarScanner(private val context: Context) {
             .setNetworkSpecifier(specifier)
             .build()
 
-        // Release previous specifier callback if any
+        // Release previous specifier callback and unbind process before switching
         activeBssidCallback?.let { prev ->
             runCatching { connectivityManager.unregisterNetworkCallback(prev) }
             activeBssidCallback = null
         }
+        runCatching { connectivityManager.bindProcessToNetwork(null) }
 
         val result = withTimeoutOrNull(18_000L) {
             suspendCancellableCoroutine { cont ->
@@ -156,7 +157,12 @@ class WifiRadarScanner(private val context: Context) {
                         if (cont.isActive) cont.resume(true to "$ssid ($bssid) modemine bağlanıldı!")
                     }
 
+                    override fun onLost(network: Network) {
+                        runCatching { connectivityManager.bindProcessToNetwork(null) }
+                    }
+
                     override fun onUnavailable() {
+                        runCatching { connectivityManager.bindProcessToNetwork(null) }
                         if (cont.isActive) cont.resume(false to "Modem geçişi iptal edildi veya modem yanıt vermedi.")
                     }
                 }

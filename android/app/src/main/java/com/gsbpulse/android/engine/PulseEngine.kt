@@ -57,6 +57,7 @@ data class PulseUiState(
     val internet: InternetProbe = InternetProbe(),
     val portal: PortalStatus = PortalStatus(reachable = false, authenticated = false),
     val dnsBlocksQuota: Boolean = false,
+    val vpnBlocksQuota: Boolean = false,
     val accounts: List<AccountSafe> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val isHardwareEncrypted: Boolean = true,
@@ -72,6 +73,7 @@ data class PulseUiState(
     val speedTest: SpeedTestResult = SpeedTestResult(),
     val updateCheck: UpdateCheckState = UpdateCheckState(),
     val autoLogoutAtMs: Long? = null,
+    val autoLogoutRemainingSec: Int? = null,
     val liveSessionSeconds: Int = 0,
     val logs: List<LogEntry> = emptyList(),
     val toast: ToastMessage? = null,
@@ -104,6 +106,8 @@ class PulseEngine(context: Context) {
     private var lastAutoPilotAttemptMs: Long = 0L
     private var lastConnectedAtMs: Long = 0L
     private var sslCooldownUntilMs: Long = 0L
+    private var lastResumeRefreshMs: Long = 0L
+    private var lowQuotaAlertedSession: Boolean = false
 
     init {
         addLog("info", "GSB Pulse Android başlatıldı (Android Keystore ${if (vault.isHardwareEncrypted) "aktif" else "yedek"}).")
@@ -114,15 +118,43 @@ class PulseEngine(context: Context) {
     private fun startLiveTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
+            var ticks = 0
             while (isActive) {
                 delay(1000L)
+                ticks++
                 val cur = _state.value
-                if (cur.portal.authenticated && cur.portal.sessionSeconds > 0) {
-                    val elapsed = ((System.currentTimeMillis() - cur.portal.fetchedAtMs) / 1000L).toInt().coerceAtLeast(0)
-                    _state.update { it.copy(liveSessionSeconds = cur.portal.sessionSeconds + elapsed) }
+                val nowMs = System.currentTimeMillis()
+                val nextSession = if (cur.portal.authenticated && cur.portal.sessionSeconds >= 0) {
+                    val elapsed = ((nowMs - cur.portal.fetchedAtMs) / 1000L).toInt().coerceAtLeast(0)
+                    cur.portal.sessionSeconds + elapsed
+                } else {
+                    cur.liveSessionSeconds
+                }
+                val nextLogoutRem = cur.autoLogoutAtMs?.let { target ->
+                    ((target - nowMs) / 1000L).toInt().coerceAtLeast(0)
+                }
+                if (nextSession != cur.liveSessionSeconds || nextLogoutRem != cur.autoLogoutRemainingSec) {
+                    _state.update {
+                        it.copy(
+                            liveSessionSeconds = nextSession,
+                            autoLogoutRemainingSec = nextLogoutRem,
+                        )
+                    }
+                }
+                // Periodic lightweight quota sync every 90s while app process is alive & Wi-Fi connected
+                if (ticks % 90 == 0 && !cur.busy && cur.wifi.connected) {
+                    refreshNow(quiet = true)
                 }
             }
         }
+    }
+
+    fun onAppResumed() {
+        val now = System.currentTimeMillis()
+        if (now - lastResumeRefreshMs < 4_000L) return
+        if (_state.value.busy) return
+        lastResumeRefreshMs = now
+        refreshNow(quiet = true)
     }
 
     fun addLog(level: String, message: String) {
@@ -151,23 +183,24 @@ class PulseEngine(context: Context) {
         wifi: WifiInfoState,
         internet: InternetProbe,
         portal: PortalStatus,
-    ): Pair<OverallStatus, Boolean> {
-        if (busy) return OverallStatus.CONNECTING to false
-        if (!wifi.connected) return OverallStatus.NO_WIFI to false
+    ): Triple<OverallStatus, Boolean, Boolean> {
+        if (busy) return Triple(OverallStatus.CONNECTING, false, false)
+        if (!wifi.connected) return Triple(OverallStatus.NO_WIFI, false, false)
 
         val isLikelyGsb = wifi.isGsbNetwork || portal.reachable || internet.captivePortal
         val dnsBlocks = !portal.reachable && internet.online && wifi.privateDnsActive
+        val vpnBlocks = !portal.reachable && internet.online && wifi.vpnActive && !dnsBlocks
 
         val overall = when {
             portal.authenticated -> OverallStatus.CONNECTED
             dnsBlocks -> OverallStatus.DNS_BLOCKED
-            internet.online && wifi.isGsbNetwork -> OverallStatus.CONNECTED
+            internet.online && (wifi.isGsbNetwork || wifi.ssid.isBlank()) -> OverallStatus.CONNECTED
             internet.captivePortal || portal.reachable -> OverallStatus.PORTAL_LOGIN_NEEDED
             wifi.isGsbNetwork -> OverallStatus.PORTAL_LOGIN_NEEDED
             !isLikelyGsb && wifi.ssid.isNotBlank() -> OverallStatus.NON_GSB_WIFI
             else -> OverallStatus.PORTAL_LOGIN_NEEDED
         }
-        return overall to dnsBlocks
+        return Triple(overall, dnsBlocks, vpnBlocks)
     }
 
     fun refreshNow(quiet: Boolean = false) {
@@ -178,12 +211,23 @@ class PulseEngine(context: Context) {
             val settings = vault.getSettings()
             val wifi = binder.getWifiInfoState()
             val probe = if (wifi.connected) binder.probeInternet() else InternetProbe()
-            val portal = if (wifi.connected) portalClient.fetchStatus(allowInsecureSsl = settings.allowInsecureSsl) else PortalStatus(false, false)
+            val rawPortal = if (wifi.connected) portalClient.fetchStatus(allowInsecureSsl = settings.allowInsecureSsl) else PortalStatus(false, false)
+
+            val isSslCertErr = rawPortal.error.startsWith("SSL_CERT_ERROR:")
+            val sslDetailFromRefresh = if (isSslCertErr) rawPortal.error.removePrefix("SSL_CERT_ERROR:").trim() else ""
+            val portal = if (isSslCertErr) {
+                rawPortal.copy(error = "Portal SSL sertifikası doğrulanamadı.")
+            } else {
+                rawPortal
+            }
 
             val wasAuth = _state.value.portal.authenticated
             val nowMs = System.currentTimeMillis()
             if (portal.authenticated) {
-                if (!wasAuth) lastConnectedAtMs = nowMs
+                if (!wasAuth) {
+                    lastConnectedAtMs = nowMs
+                    lowQuotaAlertedSession = false
+                }
                 vault.getActiveAccountId()?.let { accId ->
                     val prim = portal.primaryPackage
                     vault.updateAccountQuotaSnapshot(
@@ -192,6 +236,11 @@ class PulseEngine(context: Context) {
                         remainingMb = prim?.remainingMb,
                         totalMb = prim?.totalMb,
                     )
+                    if (prim != null && !lowQuotaAlertedSession && (prim.remainingMb / 1024.0) < settings.lowQuotaAlertGb) {
+                        lowQuotaAlertedSession = true
+                        addLog("warn", "Düşük kota uyarısı: Kalan genel kota ${com.gsbpulse.android.data.formatQuotaGb(prim.remainingMb)}.")
+                        if (!quiet) showToast("Dikkat: Kalan kotanız ${com.gsbpulse.android.data.formatQuotaGb(prim.remainingMb)}!", isError = true)
+                    }
                 }
             }
 
@@ -199,7 +248,7 @@ class PulseEngine(context: Context) {
             val rapidDropDetected = wasAuth && !portal.authenticated && wifi.connected && !probe.online &&
                 (lastConnectedAtMs > 0L && (nowMs - lastConnectedAtMs) < 120_000L)
 
-            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            val (overall, dnsBlocks, vpnBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
                 it.copy(
                     overallStatus = overall,
@@ -209,6 +258,17 @@ class PulseEngine(context: Context) {
                     internet = probe,
                     portal = portal,
                     dnsBlocksQuota = dnsBlocks,
+                    vpnBlocksQuota = vpnBlocks,
+                    sslErrorActive = when {
+                        portal.authenticated -> false
+                        isSslCertErr -> true
+                        else -> it.sslErrorActive
+                    },
+                    sslErrorDetail = when {
+                        portal.authenticated -> ""
+                        isSslCertErr -> sslDetailFromRefresh
+                        else -> it.sslErrorDetail
+                    },
                     accounts = vault.listAccountsSafe(),
                     liveSessionSeconds = portal.sessionSeconds,
                     yieldedToOtherDevice = when {
@@ -229,8 +289,11 @@ class PulseEngine(context: Context) {
             if (!quiet) {
                 when {
                     portal.authenticated -> showToast("Kota ve oturum güncellendi.")
+                    isSslCertErr -> showToast("Portal SSL sertifikası doğrulanamadı.", isError = true)
                     dnsBlocks -> showToast("İnternet var ama Özel DNS portalı engelliyor.", isError = true)
+                    vpnBlocks -> showToast("İnternet var ama aktif VPN/WARP kotayı gizliyor.", isError = true)
                     !wifi.connected -> showToast("Wi-Fi bağlantısı yok.", isError = true)
+                    portal.error.isNotBlank() -> showToast(portal.error, isError = true)
                     else -> showToast("GSB Wi-Fi oturumu kapalı, giriş yapabilirsiniz.")
                 }
             }
@@ -311,7 +374,7 @@ class PulseEngine(context: Context) {
                 else -> ""
             }
 
-            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            val (overall, dnsBlocks, vpnBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
                 it.copy(
                     overallStatus = overall,
@@ -321,6 +384,7 @@ class PulseEngine(context: Context) {
                     internet = probe,
                     portal = portal,
                     dnsBlocksQuota = dnsBlocks,
+                    vpnBlocksQuota = vpnBlocks,
                     accounts = vault.listAccountsSafe(),
                     pendingKick = if (res.outcome == LoginOutcome.NEEDS_KICK_CONFIRMATION) res.pendingKick else null,
                     captchaNeeded = res.outcome == LoginOutcome.CAPTCHA_REQUIRED,
@@ -409,7 +473,7 @@ class PulseEngine(context: Context) {
             val wifi = binder.getWifiInfoState()
             val probe = binder.probeInternet()
             val portal = res.portalStatus ?: portalClient.fetchStatus(allowInsecureSsl = allowInsecure)
-            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            val (overall, dnsBlocks, vpnBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
                 it.copy(
                     overallStatus = overall,
@@ -419,6 +483,7 @@ class PulseEngine(context: Context) {
                     internet = probe,
                     portal = portal,
                     dnsBlocksQuota = dnsBlocks,
+                    vpnBlocksQuota = vpnBlocks,
                     liveSessionSeconds = portal.sessionSeconds,
                 )
             }
@@ -439,7 +504,7 @@ class PulseEngine(context: Context) {
             val wifi = binder.getWifiInfoState()
             val probe = binder.probeInternet()
             val portal = PortalStatus(reachable = true, authenticated = false)
-            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            val (overall, dnsBlocks, vpnBlocks) = computeOverallStatus(false, wifi, probe, portal)
             _state.update {
                 it.copy(
                     overallStatus = overall,
@@ -449,8 +514,10 @@ class PulseEngine(context: Context) {
                     internet = probe,
                     portal = portal,
                     dnsBlocksQuota = dnsBlocks,
+                    vpnBlocksQuota = vpnBlocks,
                     liveSessionSeconds = 0,
                     autoLogoutAtMs = null,
+                    autoLogoutRemainingSec = null,
                 )
             }
             autoLogoutJob?.cancel()
@@ -534,16 +601,20 @@ class PulseEngine(context: Context) {
     fun scheduleAutoLogout(minutes: Int) {
         autoLogoutJob?.cancel()
         if (minutes <= 0) {
-            _state.update { it.copy(autoLogoutAtMs = null) }
+            _state.update { it.copy(autoLogoutAtMs = null, autoLogoutRemainingSec = null) }
             showToast("Otomatik çıkış zamanlayıcısı iptal edildi.")
             return
         }
         val targetMs = System.currentTimeMillis() + minutes * 60_000L
-        _state.update { it.copy(autoLogoutAtMs = targetMs) }
+        _state.update { it.copy(autoLogoutAtMs = targetMs, autoLogoutRemainingSec = minutes * 60) }
         addLog("info", "Otomatik çıkış zamanlayıcısı $minutes dakika sonraya kuruldu.")
         showToast("$minutes dakika sonra oturum otomatik kapatılacak.")
         autoLogoutJob = scope.launch {
-            delay(minutes * 60_000L)
+            while (isActive) {
+                val remMs = targetMs - System.currentTimeMillis()
+                if (remMs <= 0L) break
+                delay(remMs.coerceAtMost(15_000L))
+            }
             addLog("info", "Zamanlayıcı doldu, oturum kapatılıyor…")
             endSession()
         }
@@ -613,6 +684,18 @@ class PulseEngine(context: Context) {
             null
         } catch (e: Exception) {
             e.message ?: "Hesap kaydedilemedi."
+        }
+    }
+
+    fun updateAccount(accountId: String, label: String, tc: String, password: String): String? {
+        return try {
+            vault.updateAccount(accountId, label, tc, password)
+            _state.update { it.copy(accounts = vault.listAccountsSafe()) }
+            addLog("ok", "Kayıtlı GSB hesabı güncellendi.")
+            showToast("Hesap bilgileri güncellendi.")
+            null
+        } catch (e: Exception) {
+            e.message ?: "Hesap güncellenemedi."
         }
     }
 

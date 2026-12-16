@@ -78,6 +78,7 @@ class WifiNetworkBinder(private val context: Context) {
             ""
         }
         val dnsServers = linkProps?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
+        val vpnActive = isVpnActive()
 
         val info = try {
             wifiManager.connectionInfo
@@ -118,9 +119,22 @@ class WifiNetworkBinder(private val context: Context) {
             isGsbNetwork = isGsb,
             privateDnsActive = privateDnsActive,
             privateDnsServer = privateDnsServer,
+            vpnActive = vpnActive,
             dnsServers = dnsServers,
             hasWifiNetworkHandle = wifiNet != null,
         )
+    }
+
+    @Suppress("DEPRECATION")
+    fun isVpnActive(): Boolean {
+        val active = connectivityManager.activeNetwork
+        if (active != null) {
+            val caps = connectivityManager.getNetworkCapabilities(active)
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true
+        }
+        return connectivityManager.allNetworks.any { net ->
+            connectivityManager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
     }
 
     /**

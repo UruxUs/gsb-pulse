@@ -93,6 +93,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as GsbPulseApp).engine.onAppResumed()
+    }
+
     private fun openPrivateDnsSettings() {
         val intents = listOf(
             Intent(Settings.ACTION_WIRELESS_SETTINGS),
@@ -127,6 +132,7 @@ private fun GsbPulseRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddAccount by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<com.gsbpulse.android.data.AccountSafe?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     fun checkWifiPerm(): Boolean {
@@ -362,6 +368,7 @@ private fun GsbPulseRoot(
                     onOpenAppSettings = openAppSettings,
                     onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
                     onCopyDiagnostics = copyDiagnostics,
+                    onRefresh = { engine.refreshNow(quiet = false) },
                 )
             } else {
                 when (selectedTab) {
@@ -377,6 +384,7 @@ private fun GsbPulseRoot(
                         onOpenAppSettings = openAppSettings,
                         onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
                         onCopyDiagnostics = copyDiagnostics,
+                        onRefresh = { engine.refreshNow(quiet = false) },
                     )
                     1 -> RadarScreen(
                         state = state,
@@ -390,6 +398,7 @@ private fun GsbPulseRoot(
                         state = state,
                         onAddClick = { showAddAccount = true },
                         onSelectAccount = { engine.selectAccount(it) },
+                        onEditAccount = { editingAccount = it },
                         onDeleteAccount = { engine.deleteAccount(it) },
                     )
                     else -> SettingsScreen(
@@ -428,8 +437,17 @@ private fun GsbPulseRoot(
 
     if (showAddAccount) {
         AddAccountDialog(
+            editingAccount = null,
             onSave = { label, tc, pw -> engine.addAccount(label, tc, pw) },
             onDismiss = { showAddAccount = false },
+        )
+    }
+
+    editingAccount?.let { acc ->
+        AddAccountDialog(
+            editingAccount = acc,
+            onSave = { label, tc, pw -> engine.updateAccount(acc.id, label, tc, pw) },
+            onDismiss = { editingAccount = null },
         )
     }
 }

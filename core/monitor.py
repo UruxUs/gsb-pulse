@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 import requests
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.3"
 
 from core.autostart import is_autostart_enabled, set_autostart
 from core.dns_manager import (

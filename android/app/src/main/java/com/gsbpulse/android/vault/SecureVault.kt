@@ -167,6 +167,28 @@ class SecureVault(context: Context) {
     }
 
     @Synchronized
+    fun updateAccount(accountId: String, label: String, tc: String, password: String): Boolean {
+        val accounts = readAccounts()
+        val idx = accounts.indexOfFirst { it.id == accountId }
+        if (idx < 0) return false
+        val prev = accounts[idx]
+        val cleanTc = tc.trim()
+        val cleanPw = password.trim()
+        if (cleanTc.isNotEmpty()) {
+            require(cleanTc.length == 11 && cleanTc.all { it.isDigit() }) {
+                "T.C. Kimlik Numarası 11 rakamdan oluşmalıdır."
+            }
+        }
+        accounts[idx] = prev.copy(
+            label = label.trim().ifBlank { prev.label },
+            tc = cleanTc.ifEmpty { prev.tc },
+            password = cleanPw.ifEmpty { prev.password },
+        )
+        writeAccounts(accounts)
+        return true
+    }
+
+    @Synchronized
     fun deleteAccount(accountId: String) {
         val accounts = readAccounts().filterNot { it.id == accountId }
         writeAccounts(accounts)
