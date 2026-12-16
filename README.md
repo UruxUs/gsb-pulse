@@ -2,7 +2,7 @@
 
 > **Not:** Bu proje baştan sona **vibecoding** ile geliştirilmiştir. Yurt internetiyle uğraşırken hayatı kolaylaştırmak için ortaya çıktı — umarım sizin de işinizi görür.
 
-KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için **Windows** ve **Android** destekli açık kaynak bağlantı, canlı kota takip ve ağ yönetim aracı.
+KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için **Windows**, **Android** ve **Linux** destekli açık kaynak bağlantı, canlı kota takip ve ağ yönetim aracı.
 
 ---
 
@@ -41,6 +41,10 @@ KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için **Windows** ve **A
 - **DNS Yönetimi & Cloudflare WARP:** Tek tıkla özel DNS aç/kapat, DNS hız ölçümü, önbellek temizleme ve WARP kontrolü.
 - **Sistem Tepsisi & Eski Hesap Aktarımı:** Arka planda düşük kaynakla çalışır; eski `gsbwifi-bypass` `config.ini` dosyalarını tek tıkla şifreli kasaya aktarır.
 
+### Linux Sürümü (Ubuntu / Debian / Mint / Pardus / Fedora / Arch)
+- **Dağıtım Bağımsız Sıfır Çökme Arayüzü:** GTK/WebKit2GTK çakışmaları olmadan yalnızca `127.0.0.1` üzerinde oturum anahtarlı (CSRF korumalı) yerel arayüz sunar; Chromium/Chrome/Brave varsa çerçevesiz masaüstü uygulama penceresinde, yoksa varsayılan tarayıcıda açılır (`--no-browser` ile uçbirim/arka plan desteği).
+- **NetworkManager (`nmcli`) Entegrasyonu:** Wi-Fi durumu, 5 GHz / 2.4 GHz modem radarı + doğrudan BSSID kilidi, DNS geçişi (`nmcli` + `resolvectl`), XDG otomatik başlatma ve `warp-cli` desteği.
+
 ---
 
 ## İndirme & Kurulum
@@ -52,6 +56,8 @@ KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için **Windows** ve **A
 | **Windows** | `GSB-Pulse-Setup.exe` | Klasik kurulum sihirbazı (Başlat Menüsü, Masaüstü kısayolu, kaldırma) |
 | **Windows** | `GSB-Pulse-Portable.exe` | Kurulumsuz, tek dosya taşınabilir sürüm |
 | **Android** | `GSB-Pulse-Android.apk` | Android 8.0+ (API 26+) yerel uygulama (`~1.5 MB`) |
+| **Linux (Debian/Ubuntu/Pardus)** | `GSB-Pulse-Linux-amd64.deb` | `sudo dpkg -i GSB-Pulse-Linux-amd64.deb` ile menü kısayollu kurulum |
+| **Linux (Tüm Dağıtımlar)** | `GSB-Pulse-Linux-x86_64` | `chmod +x GSB-Pulse-Linux-x86_64 && ./GSB-Pulse-Linux-x86_64` |
 
 ### Kaynak Koddan Çalıştırma (Windows)
 ```bash
@@ -67,7 +73,7 @@ python app.py
 
 ## Gizlilik & Güvenlik
 
-- **Yerel Donanım Şifrelemesi:** T.C. Kimlik numaranız ve şifreniz Windows'ta **DPAPI**, Android'de **Android Keystore (AES-256-GCM)** ile yalnızca kendi cihazınızda şifrelenir; log dosyalarına asla yazılmaz.
+- **Yerel Şifreleme:** T.C. Kimlik numaranız ve şifreniz Windows'ta **DPAPI**, Android'de **Android Keystore (AES-256-GCM)**, Linux'ta kullanıcıya özel `0600` anahtar + makine kimliğine bağlı doğrulamalı şifreleme (`~/.config/gsb-pulse/`) ile yalnızca kendi cihazınızda saklanır; log dosyalarına asla yazılmaz.
 - **Sıkı SSL Sertifika Doğrulaması:** Kimlik bilgileri yalnızca `https://wifi.gsb.gov.tr` adresine ve geçerli sertifika doğrulamasıyla gönderilir. Sertifika doğrulanamazsa giriş durdurulur (Windows'ta yerel sertifika deposu `truststore` kullanılır; yalnızca sertifika hatası yaşanırsa Ayarlar'dan açık risk uyarısıyla yedek mod açılabilir).
 - **Sıfır Arka Plan Telemetrisi:** Uygulama dış sunuculara hiçbir veri göndermez. Güncelleme kontrolü yalnızca siz Ayarlar'dan *"Kontrol Et"* düğmesine bastığınızda GitHub Releases API'sinden son sürüm numarasını salt-okunur biçimde okur ve dosya indirmez.
 
