@@ -224,26 +224,52 @@ SSID 1 : GSBWIFI
         self.assertEqual(aps[0]["channel_util_pct"], 4)
         self.assertTrue(aps[1]["is_current"])
 
-        # Regression test: ctypes.pointer(DOT11_BSSID_LIST) must assign cleanly to WLAN_CONNECTION_PARAMETERS
-        import ctypes
-        from core.wifi_bssid import (
-            DOT11_BSSID_LIST,
-            DOT11_BSSID_LIST_REVISION_1,
-            NDIS_OBJECT_TYPE_DEFAULT,
-            WLAN_CONNECTION_PARAMETERS,
-            _parse_mac_bytes,
+        # Regression test (Windows-only): ctypes.pointer(DOT11_BSSID_LIST) assigns cleanly
+        import sys
+        if sys.platform == "win32":
+            import ctypes
+            from core.wifi_bssid import (
+                DOT11_BSSID_LIST,
+                DOT11_BSSID_LIST_REVISION_1,
+                NDIS_OBJECT_TYPE_DEFAULT,
+                WLAN_CONNECTION_PARAMETERS,
+                _parse_mac_bytes,
+            )
+            bl = DOT11_BSSID_LIST()
+            bl.Header.Type = NDIS_OBJECT_TYPE_DEFAULT
+            bl.Header.Revision = DOT11_BSSID_LIST_REVISION_1
+            bl.Header.Size = ctypes.sizeof(DOT11_BSSID_LIST)
+            bl.uNumOfEntries = 1
+            bl.uTotalNumOfEntries = 1
+            for i, b in enumerate(_parse_mac_bytes("70:70:8b:68:0f:41")):
+                bl.BSSIDs[0][i] = b
+            p = WLAN_CONNECTION_PARAMETERS()
+            p.pDesiredBssidList = ctypes.pointer(bl)
+            self.assertEqual(list(p.pDesiredBssidList.contents.BSSIDs[0]), [0x70, 0x70, 0x8B, 0x68, 0x0F, 0x41])
+
+    def test_linux_nmcli_parser_and_vault_crypto(self) -> None:
+        from core.vault import _linux_decrypt, _linux_encrypt
+        from core.wifi_bssid import parse_nmcli_bssid_output
+
+        raw_nmcli = (
+            "*:GSBWIFI:70\\:70\\:8b\\:57\\:a8\\:80:1:2412 MHz:72:130 Mbit/s:--\n"
+            " :GSBWIFI:70\\:70\\:8b\\:68\\:0f\\:41:44:5220 MHz:70:433 Mbit/s:--\n"
         )
-        bl = DOT11_BSSID_LIST()
-        bl.Header.Type = NDIS_OBJECT_TYPE_DEFAULT
-        bl.Header.Revision = DOT11_BSSID_LIST_REVISION_1
-        bl.Header.Size = ctypes.sizeof(DOT11_BSSID_LIST)
-        bl.uNumOfEntries = 1
-        bl.uTotalNumOfEntries = 1
-        for i, b in enumerate(_parse_mac_bytes("70:70:8b:68:0f:41")):
-            bl.BSSIDs[0][i] = b
-        p = WLAN_CONNECTION_PARAMETERS()
-        p.pDesiredBssidList = ctypes.pointer(bl)
-        self.assertEqual(list(p.pDesiredBssidList.contents.BSSIDs[0]), [0x70, 0x70, 0x8B, 0x68, 0x0F, 0x41])
+        aps = parse_nmcli_bssid_output(raw_nmcli, current_bssid="70:70:8b:57:a8:80")
+        self.assertEqual(len(aps), 2)
+        self.assertEqual(aps[0]["bssid"], "70:70:8b:68:0f:41")
+        self.assertTrue(aps[0]["is_5ghz"])
+        self.assertTrue(aps[0]["recommended"])
+        self.assertTrue(aps[1]["is_current"])
+
+        ct = _linux_encrypt("TestSifre!2026")
+        self.assertTrue(ct.startswith("lx1:"))
+        self.assertNotIn("TestSifre", ct)
+        self.assertEqual(_linux_decrypt(ct), "TestSifre!2026")
+        # Tamper detection must fail closed
+        tampered = ct[:-2] + ("AA" if not ct.endswith("AA") else "BB")
+        with self.assertRaises(ValueError):
+            _linux_decrypt(tampered)
 
     def test_dns_validation_and_packet(self) -> None:
         from core.dns_manager import _build_dns_query_packet, _validate_ipv4
@@ -261,15 +287,17 @@ SSID 1 : GSBWIFI
         self.assertIn("Yönetici İzni (UAC)", humanize_win_error(tr_msg))
         self.assertIn("Yönetici İzni (UAC)", humanize_win_error("The requested operation requires elevation."))
 
-        # Single UAC guarantee: apply_dns must NOT call flush_dns_cache separately
-        from unittest.mock import patch
-        import core.dns_manager as dm
-        with patch.object(dm, "_run_elevated_netsh", return_value=(True, "ok")) as m_netsh, \
-             patch.object(dm, "flush_dns_cache") as m_flush:
-            ok, _ = dm.apply_dns(dhcp=True, interface_name="Wi-Fi")
-            self.assertTrue(ok)
-            self.assertEqual(m_netsh.call_count, 1)
-            self.assertEqual(m_flush.call_count, 0)
+        # Single UAC guarantee (Windows only)
+        import sys
+        if sys.platform == "win32":
+            from unittest.mock import patch
+            import core.dns_manager as dm
+            with patch.object(dm, "_run_elevated_netsh", return_value=(True, "ok")) as m_netsh, \
+                 patch.object(dm, "flush_dns_cache") as m_flush:
+                ok, _ = dm.apply_dns(dhcp=True, interface_name="Wi-Fi")
+                self.assertTrue(ok)
+                self.assertEqual(m_netsh.call_count, 1)
+                self.assertEqual(m_flush.call_count, 0)
 
     def test_no_edevlet_in_ui(self) -> None:
         ui_dir = Path(__file__).resolve().parent.parent / "ui"

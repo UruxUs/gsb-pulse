@@ -1,0 +1,130 @@
+name: Build & Verify GSB Pulse Linux Binary + .deb
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "app.py"
+      - "core/**"
+      - "ui/**"
+      - "requirements-linux.txt"
+      - ".github/workflows/linux-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements-linux.txt
+
+      - name: Run full unit test suite on Linux
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build single-file Linux x86_64 binary
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name "GSB-Pulse-Linux-x86_64" \
+            --add-data "ui:ui" \
+            --hidden-import "lxml._elementpath" \
+            --hidden-import "truststore" \
+            --exclude-module "webview" \
+            --exclude-module "pystray" \
+            --exclude-module "PIL" \
+            --exclude-module "tkinter" \
+            app.py
+          chmod +x dist/GSB-Pulse-Linux-x86_64
+          ls -lh dist/GSB-Pulse-Linux-x86_64
+
+      - name: Package .deb installer (Ubuntu / Debian / Mint / Pardus)
+        run: |
+          PKG="build-deb/gsb-pulse_2.1.0_amd64"
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
+          cp dist/GSB-Pulse-Linux-x86_64 "$PKG/usr/bin/gsb-pulse"
+          chmod 0755 "$PKG/usr/bin/gsb-pulse"
+          cp assets/gsb_pulse.png "$PKG/usr/share/icons/hicolor/256x256/apps/gsb-pulse.png"
+
+          python3 -c '
+          import pathlib
+          pkg = pathlib.Path("build-deb/gsb-pulse_2.1.0_amd64")
+          (pkg / "DEBIAN/control").write_text(
+              "Package: gsb-pulse\nVersion: 2.1.0\nSection: net\nPriority: optional\n"
+              "Architecture: amd64\nMaintainer: UruxUs <UruxUs@users.noreply.github.com>\n"
+              "Recommends: network-manager\n"
+              "Description: KYK / GSB Wi-Fi otomatik baglanti, canli kota ve ag paneli\n"
+              " GSB Pulse, KYK / GSB yurt aglari icin acik kaynak masaustu aracidir.\n",
+              encoding="utf-8",
+          )
+          (pkg / "usr/share/applications/gsb-pulse.desktop").write_text(
+              "[Desktop Entry]\nType=Application\nName=GSB Pulse\n"
+              "Comment=KYK / GSB Wi-Fi Otomasyon ve Canli Kota Paneli\n"
+              "Exec=/usr/bin/gsb-pulse\nIcon=gsb-pulse\nTerminal=false\n"
+              "Categories=Network;Utility;\n",
+              encoding="utf-8",
+          )
+          '
+
+          dpkg-deb --build "$PKG" dist/GSB-Pulse-Linux-amd64.deb
+          ls -lh dist/GSB-Pulse-Linux-amd64.deb
+
+      - name: End-to-end smoke test installed .deb binary on real Ubuntu
+        run: |
+          sudo dpkg -i dist/GSB-Pulse-Linux-amd64.deb
+          /usr/bin/gsb-pulse --no-browser --port 18421 &
+          PID=$!
+          sleep 3
+          python3 -c '
+          import json, pathlib, urllib.parse, urllib.request, urllib.error
+
+          with urllib.request.urlopen("http://127.0.0.1:18421/api/health", timeout=5) as r:
+              assert r.status == 200
+              assert json.loads(r.read())["ok"] is True
+
+          for url, method in [("http://127.0.0.1:18421/", "GET"), ("http://127.0.0.1:18421/api/call", "POST")]:
+              req = urllib.request.Request(url, method=method, data=(b"{}" if method == "POST" else None))
+              try:
+                  urllib.request.urlopen(req, timeout=5)
+                  raise AssertionError(f"Expected 403 for {url}")
+              except urllib.error.HTTPError as e:
+                  assert e.code == 403, f"Expected 403, got {e.code}"
+
+          url_str = (pathlib.Path.home() / ".config/gsb-pulse/instance.url").read_text().strip()
+          token = urllib.parse.parse_qs(urllib.parse.urlparse(url_str).query)["token"][0]
+          with urllib.request.urlopen(url_str, timeout=5) as r:
+              html = r.read().decode("utf-8")
+              assert r.status == 200 and "GSB Pulse" in html and "window.pywebview" in html
+
+          req = urllib.request.Request(
+              "http://127.0.0.1:18421/api/call",
+              method="POST",
+              headers={"Content-Type": "application/json", "X-Pulse-Token": token},
+              data=json.dumps({"method": "get_state", "args": []}).encode("utf-8"),
+          )
+          with urllib.request.urlopen(req, timeout=5) as r:
+              payload = json.loads(r.read().decode("utf-8"))
+              assert payload["ok"] is True
+              assert payload["result"]["contract_version"] == "2.0"
+              assert payload["result"]["app_version"] == "2.1.0"
+          print("LINUX_E2E_SMOKE_TEST_PASSED")
+          '
+          kill -TERM $PID
+          wait $PID || true
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GSB-Pulse-Linux-Dist
+          path: |
+            dist/GSB-Pulse-Linux-x86_64
+            dist/GSB-Pulse-Linux-amd64.deb
+          retention-days: 14

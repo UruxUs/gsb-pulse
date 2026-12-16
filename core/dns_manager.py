@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import ipaddress
 import os
+from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -16,8 +17,10 @@ from typing import Any
 
 from core.network import decode_win_bytes, humanize_win_error
 
+if sys.platform == "win32":
+    from ctypes import wintypes
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 DNS_PRESETS: list[dict[str, Any]] = [
     {
@@ -80,18 +83,18 @@ KNOWN_PUBLIC_DNS = {
 
 
 def _run_hidden(cmd: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    kwargs: dict[str, Any] = {"capture_output": True, "timeout": timeout}
+    if sys.platform == "win32" and CREATE_NO_WINDOW:
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    proc = subprocess.run(cmd, **kwargs)
     proc.stdout = decode_win_bytes(proc.stdout)  # type: ignore[assignment]
     proc.stderr = decode_win_bytes(proc.stderr)  # type: ignore[assignment]
     return proc
 
 
 def is_admin() -> bool:
+    if sys.platform != "win32":
+        return hasattr(os, "geteuid") and os.geteuid() == 0
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
@@ -99,7 +102,9 @@ def is_admin() -> bool:
 
 
 def relaunch_as_admin() -> tuple[bool, str]:
-    """Prompt Windows UAC to restart GSB Pulse with Administrator privileges."""
+    """Prompt elevation (Windows UAC; on Linux NetworkManager uses Polkit directly)."""
+    if sys.platform != "win32":
+        return True, "Linux'ta DNS değişiklikleri NetworkManager (Polkit) yetkisiyle doğrudan yapılır."
     if is_admin():
         return True, "Uygulama zaten yönetici izniyle çalışıyor."
     if getattr(sys, "frozen", False):
@@ -114,8 +119,24 @@ def relaunch_as_admin() -> tuple[bool, str]:
     return True, "Yönetici izniyle yeniden başlatılıyor…"
 
 
+def _linux_active_wifi_connection() -> str:
+    if not shutil.which("nmcli"):
+        return ""
+    try:
+        res = _run_hidden(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show", "--active"], timeout=5)
+        for line in (res.stdout or "").splitlines():
+            parts = line.rsplit(":", 1)
+            if len(parts) == 2 and "wireless" in parts[1].lower():
+                return parts[0].strip()
+    except Exception:
+        pass
+    return ""
+
+
 def get_wifi_interface_name() -> str:
-    """Return active Windows Wi-Fi interface alias (usually 'Wi-Fi')."""
+    """Return active Wi-Fi interface/connection alias."""
+    if sys.platform != "win32":
+        return _linux_active_wifi_connection() or "Wi-Fi"
     try:
         res = _run_hidden(["netsh", "wlan", "show", "interfaces"], timeout=5)
         m = re.search(r"^\s*(?:Name|Ad)\s*:\s*(.+)$", res.stdout or "", re.IGNORECASE | re.MULTILINE)
@@ -139,16 +160,39 @@ def get_current_dns(interface_name: str | None = None) -> dict[str, Any]:
     mode = "unknown"
     servers: list[str] = []
 
-    try:
-        res = _run_hidden(["netsh", "interface", "ip", "show", "dnsservers", f"name={iface}"], timeout=5)
-        out = res.stdout or ""
-        if "dhcp" in out.lower():
-            mode = "dhcp"
-        elif "static" in out.lower() or "statik" in out.lower() or "el ile" in out.lower():
-            mode = "static"
-        servers = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", out)
-    except Exception:
-        pass
+    if sys.platform != "win32":
+        con_name = _linux_active_wifi_connection()
+        if con_name and shutil.which("nmcli"):
+            try:
+                res = _run_hidden(
+                    ["nmcli", "-t", "-f", "ipv4.ignore-auto-dns,ipv4.dns,IP4.DNS", "con", "show", con_name],
+                    timeout=5,
+                )
+                out = res.stdout or ""
+                ignore_auto = "ipv4.ignore-auto-dns:yes" in out.lower()
+                mode = "static" if ignore_auto else "dhcp"
+                servers = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", out)
+            except Exception:
+                pass
+        if not servers:
+            try:
+                rc = Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace")
+                servers = re.findall(r"^\s*nameserver\s+((?:\d{1,3}\.){3}\d{1,3})", rc, re.MULTILINE)
+                if mode == "unknown":
+                    mode = "dhcp"
+            except OSError:
+                pass
+    else:
+        try:
+            res = _run_hidden(["netsh", "interface", "ip", "show", "dnsservers", f"name={iface}"], timeout=5)
+            out = res.stdout or ""
+            if "dhcp" in out.lower():
+                mode = "dhcp"
+            elif "static" in out.lower() or "statik" in out.lower() or "el ile" in out.lower():
+                mode = "static"
+            servers = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", out)
+        except Exception:
+            pass
 
     matched_preset = "custom"
     if mode == "dhcp":
@@ -250,24 +294,25 @@ def benchmark_dns_presets() -> dict[str, Any]:
     }
 
 
-class _SHELLEXECUTEINFOW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("fMask", wintypes.ULONG),
-        ("hwnd", wintypes.HWND),
-        ("lpVerb", wintypes.LPCWSTR),
-        ("lpFile", wintypes.LPCWSTR),
-        ("lpParameters", wintypes.LPCWSTR),
-        ("lpDirectory", wintypes.LPCWSTR),
-        ("nShow", ctypes.c_int),
-        ("hInstApp", wintypes.HINSTANCE),
-        ("lpIDList", wintypes.LPVOID),
-        ("lpClass", wintypes.LPCWSTR),
-        ("hkeyClass", wintypes.HKEY),
-        ("dwHotKey", wintypes.DWORD),
-        ("hIconOrMonitor", wintypes.HANDLE),
-        ("hProcess", wintypes.HANDLE),
-    ]
+if sys.platform == "win32":
+    class _SHELLEXECUTEINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", wintypes.LPVOID),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
 
 
 _SEE_MASK_NOCLOSEPROCESS = 0x00000040
@@ -318,7 +363,17 @@ def _run_elevated_commands(commands: list[str]) -> tuple[bool, str]:
 
 
 def flush_dns_cache() -> tuple[bool, str]:
-    """Flush Windows DNS resolver cache (tries native dnsapi.dll first, then UAC ipconfig if needed)."""
+    """Flush OS DNS resolver cache (Windows dnsapi/ipconfig; Linux resolvectl)."""
+    if sys.platform != "win32":
+        for cmd in (["resolvectl", "flush-caches"], ["systemd-resolve", "--flush-caches"]):
+            if shutil.which(cmd[0]):
+                try:
+                    res = _run_hidden(cmd, timeout=5)
+                    if res.returncode == 0:
+                        return True, "Linux DNS önbelleği temizlendi."
+                except Exception:
+                    pass
+        return True, "Linux sisteminde yerel DNS önbelleği servisi aktif değil (gerekmiyor)."
     try:
         dnsapi = ctypes.WinDLL("dnsapi.dll")
         dnsapi.DnsFlushResolverCache.restype = wintypes.BOOL
@@ -364,6 +419,32 @@ def apply_dns(primary: str = "", secondary: str = "", dhcp: bool = False, interf
     if not iface or _UNSAFE_CMD_CHARS_RE.search(iface):
         return False, "Bağdaştırıcı adı geçersiz veya güvenli olmayan karakterler içeriyor."
     safe_iface = iface
+
+    if sys.platform != "win32":
+        if not shutil.which("nmcli"):
+            return False, "Linux'ta DNS değişikliği için NetworkManager (nmcli) gerekiyor."
+        con_name = _linux_active_wifi_connection() or safe_iface
+        if dhcp:
+            r1 = _run_hidden(["nmcli", "con", "mod", con_name, "ipv4.ignore-auto-dns", "no", "ipv4.dns", ""], timeout=8)
+            if r1.returncode != 0:
+                return False, f"DNS sıfırlanamadı: {(r1.stderr or r1.stdout).strip()}"
+            _run_hidden(["nmcli", "con", "up", con_name], timeout=12)
+            flush_dns_cache()
+            return True, f"'{con_name}' için özel DNS kapatıldı (Otomatik / Yurt DNS aktif)."
+
+        p1 = _validate_ipv4(primary)
+        if not p1:
+            return False, "Geçerli bir birincil IPv4 DNS adresi girin (örn. 1.1.1.1)."
+        p2 = _validate_ipv4(secondary)
+        if secondary.strip() and not p2:
+            return False, "İkincil DNS adresi geçerli bir IPv4 değil."
+        dns_val = f"{p1} {p2}" if p2 else p1
+        r1 = _run_hidden(["nmcli", "con", "mod", con_name, "ipv4.ignore-auto-dns", "yes", "ipv4.dns", dns_val], timeout=8)
+        if r1.returncode != 0:
+            return False, f"DNS uygulanamadı: {(r1.stderr or r1.stdout).strip()}"
+        _run_hidden(["nmcli", "con", "up", con_name], timeout=12)
+        flush_dns_cache()
+        return True, f"'{con_name}' DNS sunucuları ayarlandı: {dns_val}"
 
     if dhcp:
         ok, msg = _run_elevated_netsh([f'netsh interface ip set dns name="{safe_iface}" source=dhcp'])

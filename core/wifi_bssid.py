@@ -3,79 +3,77 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import hashlib
 import math
 import re
+import shutil
 import subprocess
+import sys
 import time
 from typing import Any
 
-from core.network import connect_to_wifi, decode_win_bytes, get_wifi_info, humanize_win_error
+from core.network import _split_nmcli_terse_line, connect_to_wifi, decode_win_bytes, get_wifi_info, humanize_win_error
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
 # ── Native Windows wlanapi.dll structures for WlanScan & BSSID-targeted WlanConnect ──
 
-class GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", wintypes.DWORD),
-        ("Data2", wintypes.WORD),
-        ("Data3", wintypes.WORD),
-        ("Data4", ctypes.c_ubyte * 8),
-    ]
+if sys.platform == "win32":
+    from ctypes import wintypes
 
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
 
-class WLAN_INTERFACE_INFO(ctypes.Structure):
-    _fields_ = [
-        ("InterfaceGuid", GUID),
-        ("strInterfaceDescription", wintypes.WCHAR * 256),
-        ("isState", wintypes.DWORD),
-    ]
+    class WLAN_INTERFACE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("InterfaceGuid", GUID),
+            ("strInterfaceDescription", wintypes.WCHAR * 256),
+            ("isState", wintypes.DWORD),
+        ]
 
+    class WLAN_INTERFACE_INFO_LIST(ctypes.Structure):
+        _fields_ = [
+            ("dwNumberOfItems", wintypes.DWORD),
+            ("dwIndex", wintypes.DWORD),
+            ("InterfaceInfo", WLAN_INTERFACE_INFO * 1),
+        ]
 
-class WLAN_INTERFACE_INFO_LIST(ctypes.Structure):
-    _fields_ = [
-        ("dwNumberOfItems", wintypes.DWORD),
-        ("dwIndex", wintypes.DWORD),
-        ("InterfaceInfo", WLAN_INTERFACE_INFO * 1),
-    ]
+    class NDIS_OBJECT_HEADER(ctypes.Structure):
+        _fields_ = [
+            ("Type", ctypes.c_ubyte),
+            ("Revision", ctypes.c_ubyte),
+            ("Size", wintypes.USHORT),
+        ]
 
+    class DOT11_BSSID_LIST(ctypes.Structure):
+        _fields_ = [
+            ("Header", NDIS_OBJECT_HEADER),
+            ("uNumOfEntries", wintypes.ULONG),
+            ("uTotalNumOfEntries", wintypes.ULONG),
+            ("BSSIDs", (ctypes.c_ubyte * 6) * 1),
+        ]
 
-class NDIS_OBJECT_HEADER(ctypes.Structure):
-    _fields_ = [
-        ("Type", ctypes.c_ubyte),
-        ("Revision", ctypes.c_ubyte),
-        ("Size", wintypes.USHORT),
-    ]
+    class DOT11_SSID(ctypes.Structure):
+        _fields_ = [
+            ("uSSIDLength", wintypes.ULONG),
+            ("ucSSID", ctypes.c_ubyte * 32),
+        ]
 
-
-class DOT11_BSSID_LIST(ctypes.Structure):
-    _fields_ = [
-        ("Header", NDIS_OBJECT_HEADER),
-        ("uNumOfEntries", wintypes.ULONG),
-        ("uTotalNumOfEntries", wintypes.ULONG),
-        ("BSSIDs", (ctypes.c_ubyte * 6) * 1),
-    ]
-
-
-class DOT11_SSID(ctypes.Structure):
-    _fields_ = [
-        ("uSSIDLength", wintypes.ULONG),
-        ("ucSSID", ctypes.c_ubyte * 32),
-    ]
-
-
-class WLAN_CONNECTION_PARAMETERS(ctypes.Structure):
-    _fields_ = [
-        ("wlanConnectionMode", wintypes.DWORD),   # 0 = wlan_connection_mode_profile
-        ("strProfile", wintypes.LPCWSTR),
-        ("pDot11Ssid", ctypes.POINTER(DOT11_SSID)),
-        ("pDesiredBssidList", ctypes.POINTER(DOT11_BSSID_LIST)),
-        ("dot11BssType", wintypes.DWORD),         # 1 = dot11_BSS_type_infrastructure
-        ("dwFlags", wintypes.DWORD),
-    ]
+    class WLAN_CONNECTION_PARAMETERS(ctypes.Structure):
+        _fields_ = [
+            ("wlanConnectionMode", wintypes.DWORD),   # 0 = wlan_connection_mode_profile
+            ("strProfile", wintypes.LPCWSTR),
+            ("pDot11Ssid", ctypes.POINTER(DOT11_SSID)),
+            ("pDesiredBssidList", ctypes.POINTER(DOT11_BSSID_LIST)),
+            ("dot11BssType", wintypes.DWORD),         # 1 = dot11_BSS_type_infrastructure
+            ("dwFlags", wintypes.DWORD),
+        ]
 
 
 NDIS_OBJECT_TYPE_DEFAULT = 0x80
@@ -85,7 +83,15 @@ DOT11_BSS_TYPE_INFRASTRUCTURE = 1
 
 
 def trigger_active_wlan_scan(wait_sec: float = 1.6) -> bool:
-    """Ask Windows WLAN AutoConfig to run a fresh active scan (discovers 5GHz & newly visible APs)."""
+    """Trigger an active WLAN scan (Windows wlanapi.dll; Linux nmcli rescan)."""
+    if sys.platform != "win32":
+        if shutil.which("nmcli"):
+            try:
+                subprocess.run(["nmcli", "dev", "wifi", "rescan"], capture_output=True, timeout=6)
+                return True
+            except Exception:
+                return False
+        return False
     try:
         wlanapi = ctypes.WinDLL("wlanapi.dll")
         negotiated = wintypes.DWORD()
@@ -124,13 +130,31 @@ def _parse_mac_bytes(bssid: str) -> list[int] | None:
 
 
 def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool, str, bool]:
-    """Attempt to connect directly to a specific Access Point (BSSID) using Windows wlanapi.dll.
+    """Attempt to connect directly to a specific Access Point (BSSID) using Windows wlanapi.dll or Linux nmcli.
 
     Returns: (ok, message, exact_bssid_matched)
     """
     mac_bytes = _parse_mac_bytes(bssid)
     if not mac_bytes:
         return False, "Geçersiz BSSID / MAC adresi.", False
+
+    if sys.platform != "win32":
+        if not shutil.which("nmcli"):
+            return False, "Linux'ta modem seçimi için NetworkManager (nmcli) gerekiyor.", False
+        try:
+            res = subprocess.run(
+                ["nmcli", "dev", "wifi", "connect", ssid, "bssid", bssid],
+                capture_output=True,
+                timeout=max(10, timeout_sec),
+            )
+            if res.returncode == 0:
+                info = get_wifi_info()
+                exact = (info.get("bssid") or "").lower() == bssid.strip().lower()
+                return True, f"Hedef modeme bağlanıldı ({bssid}).", exact
+            err = decode_win_bytes(res.stderr or res.stdout).strip()
+            return False, f"Modem bağlantısı başarısız: {err or 'Yanıt alınamadı'}", False
+        except Exception as exc:
+            return False, f"Modem değiştirme hatası: {exc}", False
 
     # Ensure profile exists via netsh helper first (only adds profile if absent)
     try:
@@ -390,8 +414,99 @@ def parse_netsh_bssid_output(raw: str, current_bssid: str = "") -> list[dict[str
     return aps
 
 
+def parse_nmcli_bssid_output(raw: str, current_bssid: str = "") -> list[dict[str, Any]]:
+    """Parse `nmcli -t -f IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,RATE,SECURITY dev wifi list` into scored AP entries."""
+    aps: list[dict[str, Any]] = []
+    cur_low = (current_bssid or "").strip().lower()
+    seen: set[str] = set()
+
+    for line in (raw or "").splitlines():
+        cols = _split_nmcli_terse_line(line)
+        if len(cols) < 6:
+            continue
+        in_use = cols[0].strip() in ("*", "yes", "evet")
+        ssid = cols[1].strip() or "(Gizli Ağ)"
+        bssid = cols[2].strip().lower()
+        if not bssid or bssid in seen:
+            continue
+        seen.add(bssid)
+
+        ch = int(cols[3].strip()) if cols[3].strip().isdigit() else 0
+        m_freq = re.search(r"(\d+)", cols[4])
+        mhz = int(m_freq.group(1)) if m_freq else 0
+        band = "5 GHz" if mhz >= 4900 else ("2.4 GHz" if mhz >= 2400 else ("5 GHz" if ch >= 36 else "2.4 GHz"))
+        sig = int(cols[5].strip()) if cols[5].strip().isdigit() else 0
+        rate = cols[6].strip() if len(cols) > 6 else ""
+        sec = cols[7].strip() if len(cols) > 7 else ""
+        radio = "802.11ac" if "5" in band else "802.11n"
+
+        ap: dict[str, Any] = {
+            "ssid": ssid,
+            "auth": sec or "Open",
+            "bssid": bssid,
+            "signal": sig,
+            "radio_type": radio,
+            "band": band,
+            "channel": ch,
+            "connected_stations": None,
+            "channel_util_pct": None,
+            "recommended": False,
+            "rate": rate,
+        }
+        score, reasons = _score_ap(ap)
+        rx, ry = _radar_coords(bssid, sig)
+        ap["score"] = score
+        ap["reasons"] = reasons
+        ap["radar_x"] = rx
+        ap["radar_y"] = ry
+        ap["is_current"] = in_use or bool(cur_low and bssid == cur_low)
+        ap["is_gsb"] = any(k in ssid.lower() for k in ("gsb", "kyk"))
+        ap["is_5ghz"] = "5" in band or "6" in band
+        aps.append(ap)
+
+    aps.sort(key=lambda a: (a["is_gsb"], a["score"], a["signal"]), reverse=True)
+    gsb_aps = [a for a in aps if a["is_gsb"]]
+    if gsb_aps:
+        gsb_aps[0]["recommended"] = True
+    elif aps:
+        aps[0]["recommended"] = True
+    return aps
+
+
 def scan_access_points(active_scan: bool = True) -> dict[str, Any]:
     """Trigger optional active WLAN scan and return scored AP list + current AP metadata."""
+    if sys.platform != "win32":
+        wifi = get_wifi_info()
+        if not shutil.which("nmcli"):
+            return {"ok": False, "error": "Modem taraması için Linux'ta NetworkManager (nmcli) gerekiyor.", "aps": [], "gsb_count": 0, "current_bssid": ""}
+        try:
+            res = subprocess.run(
+                [
+                    "nmcli", "-t", "-f",
+                    "IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,RATE,SECURITY",
+                    "dev", "wifi", "list",
+                    "--rescan", "yes" if active_scan else "no",
+                ],
+                capture_output=True,
+                timeout=10,
+            )
+            raw = decode_win_bytes(res.stdout)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "aps": [], "gsb_count": 0, "current_bssid": ""}
+        aps = parse_nmcli_bssid_output(raw, current_bssid=wifi.get("bssid", ""))
+        gsb_aps = [a for a in aps if a["is_gsb"]]
+        return {
+            "ok": True,
+            "aps": aps,
+            "gsb_count": len(gsb_aps),
+            "total_count": len(aps),
+            "current_ssid": wifi.get("ssid", ""),
+            "current_bssid": wifi.get("bssid", ""),
+            "current_signal": wifi.get("signal", 0),
+            "best_gsb": gsb_aps[0] if gsb_aps else None,
+            "scanned_at": int(time.time()),
+        }
+
     if active_scan:
         trigger_active_wlan_scan(wait_sec=1.3)
 

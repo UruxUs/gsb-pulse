@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any
@@ -13,7 +15,7 @@ import psutil
 import requests
 
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 CONNECTIVITY_PROBES = [
     ("http://clients3.google.com/generate_204", 204),
@@ -43,19 +45,86 @@ def humanize_win_error(text: str) -> str:
 
 
 def _run_hidden(cmd: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    kwargs: dict[str, Any] = {"capture_output": True, "timeout": timeout}
+    if sys.platform == "win32" and CREATE_NO_WINDOW:
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    proc = subprocess.run(cmd, **kwargs)
     proc.stdout = decode_win_bytes(proc.stdout)  # type: ignore[assignment]
     proc.stderr = decode_win_bytes(proc.stderr)  # type: ignore[assignment]
     return proc
 
 
+def _split_nmcli_terse_line(line: str) -> list[str]:
+    """Split an nmcli -t colon-separated line respecting backslash-escaped colons (e.g. MACs)."""
+    parts: list[str] = []
+    buf: list[str] = []
+    esc = False
+    for ch in line:
+        if esc:
+            buf.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _linux_get_wifi_info() -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "connected": False,
+        "ssid": "",
+        "bssid": "",
+        "signal": 0,
+        "band": "",
+        "rx_mbps": 0.0,
+        "tx_mbps": 0.0,
+        "adapter": "",
+        "state": "disconnected",
+    }
+    if not shutil.which("nmcli"):
+        return info
+    try:
+        res = _run_hidden(
+            ["nmcli", "-t", "-f", "ACTIVE,SSID,BSSID,SIGNAL,FREQ,RATE,DEVICE", "dev", "wifi", "list", "--rescan", "no"],
+            timeout=5,
+        )
+        for line in (res.stdout or "").splitlines():
+            cols = _split_nmcli_terse_line(line)
+            if len(cols) >= 6 and cols[0].strip().lower() in ("yes", "evet", "*"):
+                info["connected"] = True
+                info["state"] = "connected"
+                info["ssid"] = cols[1].strip()
+                info["bssid"] = cols[2].strip().lower()
+                if cols[3].strip().isdigit():
+                    info["signal"] = int(cols[3].strip())
+                m_freq = re.search(r"(\d+)", cols[4])
+                if m_freq:
+                    mhz = int(m_freq.group(1))
+                    info["band"] = "5 GHz" if mhz >= 4900 else ("2.4 GHz" if mhz >= 2400 else "")
+                m_rate = re.search(r"([\d.]+)", cols[5])
+                if m_rate:
+                    try:
+                        info["rx_mbps"] = float(m_rate.group(1))
+                        info["tx_mbps"] = info["rx_mbps"]
+                    except ValueError:
+                        pass
+                if len(cols) >= 7:
+                    info["adapter"] = cols[6].strip()
+                break
+    except Exception:
+        pass
+    return info
+
+
 def get_wifi_info() -> dict[str, Any]:
-    """Parse current Windows Wi-Fi interface state via `netsh wlan show interfaces`."""
+    """Parse current Wi-Fi interface state (Windows netsh / Linux nmcli)."""
+    if sys.platform != "win32":
+        return _linux_get_wifi_info()
     info: dict[str, Any] = {
         "connected": False,
         "ssid": "",
@@ -102,6 +171,19 @@ def get_wifi_info() -> dict[str, Any]:
 
 def scan_available_ssids() -> list[str]:
     """Return visible Wi-Fi SSIDs near the device."""
+    if sys.platform != "win32":
+        if not shutil.which("nmcli"):
+            return []
+        try:
+            res = _run_hidden(["nmcli", "-t", "-f", "SSID", "dev", "wifi", "list"], timeout=8)
+            unique: list[str] = []
+            for ln in (res.stdout or "").splitlines():
+                s = ln.strip()
+                if s and s not in unique:
+                    unique.append(s)
+            return unique
+        except Exception:
+            return []
     try:
         res = _run_hidden(["netsh", "wlan", "show", "networks"], timeout=6)
         ssids = re.findall(r"^\s*SSID\s+\d+\s*:\s*(.+)$", res.stdout or "", re.MULTILINE)
@@ -116,10 +198,19 @@ def scan_available_ssids() -> list[str]:
 
 
 def connect_to_wifi(ssid: str = "GSBWIFI", timeout_sec: int = 18) -> tuple[bool, str]:
-    """Connect Windows Wi-Fi to an open SSID (creating profile if absent)."""
+    """Connect Wi-Fi to an open SSID (Windows netsh / Linux nmcli)."""
     current = get_wifi_info()
     if current["connected"] and current["ssid"].lower() == ssid.lower():
         return True, f"Zaten {ssid} ağına bağlısınız."
+
+    if sys.platform != "win32":
+        if not shutil.which("nmcli"):
+            return False, "Linux'ta otomatik Wi-Fi geçişi için NetworkManager (nmcli) gerekiyor."
+        res = _run_hidden(["nmcli", "dev", "wifi", "connect", ssid], timeout=max(10, timeout_sec))
+        if res.returncode == 0:
+            return True, f"{ssid} ağına bağlanıldı."
+        err = (res.stderr or res.stdout or "").strip()
+        return False, f"Wi-Fi bağlantısı başarısız: {err or 'Ağ bulunamadı'}"
 
     try:
         profiles = _run_hidden(["netsh", "wlan", "show", "profiles"], timeout=5).stdout or ""

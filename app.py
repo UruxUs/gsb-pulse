@@ -11,11 +11,12 @@ import threading
 import webbrowser
 from typing import Any
 
-import webview
-
 from core.monitor import PulseEngine
 from core.portal import BASE_URL
-from core.tray import TrayController
+
+if sys.platform == "win32":
+    import webview
+    from core.tray import TrayController
 
 
 MUTEX_NAME = "Global\\GSBPulse_SingleInstance_Mutex_v1"
@@ -205,6 +206,27 @@ class DesktopAPI:
 
 
 def main() -> None:
+    if sys.platform != "win32":
+        from core.linux_host import run_linux_host
+
+        no_browser = ("--no-browser" in sys.argv) or ("--minimized" in sys.argv)
+        port = 0
+        if "--port" in sys.argv:
+            try:
+                port = int(sys.argv[sys.argv.index("--port") + 1])
+            except Exception:
+                port = 0
+        engine = PulseEngine()
+        api = DesktopAPI(engine, lambda: None)
+        run_linux_host(
+            engine=engine,
+            api=api,
+            ui_dir=_resource_path("ui"),
+            open_browser=not no_browser,
+            port=port,
+        )
+        return
+
     mutex = _acquire_single_instance()
     if mutex is None:
         return

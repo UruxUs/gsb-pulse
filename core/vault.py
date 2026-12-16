@@ -9,60 +9,139 @@ from __future__ import annotations
 import base64
 import configparser
 import ctypes
-from ctypes import wintypes
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import secrets
+import sys
 import time
 import uuid
 from typing import Any
 
 
 APP_NAME = "GSBPulse"
-APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+if sys.platform == "win32":
+    APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+else:
+    _xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    APP_DIR = (Path(_xdg_cfg) if _xdg_cfg else (Path.home() / ".config")) / "gsb-pulse"
 CONFIG_PATH = APP_DIR / "config.json"
 HISTORY_PATH = APP_DIR / "quota_history.json"
 
 
-class DATA_BLOB(ctypes.Structure):
-    _fields_ = [
-        ("cbData", wintypes.DWORD),
-        ("pbData", ctypes.POINTER(ctypes.c_char)),
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_char)),
+        ]
+
+    _crypt32 = ctypes.windll.crypt32
+    _kernel32 = ctypes.windll.kernel32
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
     ]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    _kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    _kernel32.LocalFree.restype = wintypes.HLOCAL
+
+    CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
 
-_crypt32 = ctypes.windll.crypt32
-_kernel32 = ctypes.windll.kernel32
-_crypt32.CryptProtectData.argtypes = [
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPCWSTR,
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPVOID,
-    wintypes.LPVOID,
-    wintypes.DWORD,
-    ctypes.POINTER(DATA_BLOB),
-]
-_crypt32.CryptProtectData.restype = wintypes.BOOL
-_crypt32.CryptUnprotectData.argtypes = [
-    ctypes.POINTER(DATA_BLOB),
-    ctypes.POINTER(wintypes.LPWSTR),
-    ctypes.POINTER(DATA_BLOB),
-    wintypes.LPVOID,
-    wintypes.LPVOID,
-    wintypes.DWORD,
-    ctypes.POINTER(DATA_BLOB),
-]
-_crypt32.CryptUnprotectData.restype = wintypes.BOOL
-_kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
-_kernel32.LocalFree.restype = wintypes.HLOCAL
+def _linux_master_key() -> bytes:
+    """Load or create a 256-bit user-only (0600) local vault key bound to machine-id."""
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(APP_DIR, 0o700)
+    except OSError:
+        pass
+    key_path = APP_DIR / ".vault.key"
+    if key_path.exists():
+        raw_key = key_path.read_bytes()
+    else:
+        raw_key = secrets.token_bytes(32)
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, raw_key)
+        finally:
+            os.close(fd)
+    machine_id = b""
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            machine_id = Path(p).read_text(encoding="utf-8").strip().encode("utf-8")
+            if machine_id:
+                break
+        except OSError:
+            pass
+    return hashlib.sha256(raw_key + b"|gsb-pulse|" + machine_id).digest()
 
-CRYPTPROTECT_UI_FORBIDDEN = 0x01
+
+def _linux_stream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    block_idx = 0
+    pos = 0
+    while pos < len(data):
+        ks = hmac.new(key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
+        take = min(len(ks), len(data) - pos)
+        for i in range(take):
+            out[pos + i] = data[pos + i] ^ ks[i]
+        pos += take
+        block_idx += 1
+    return bytes(out)
+
+
+def _linux_encrypt(plaintext: str) -> str:
+    master = _linux_master_key()
+    enc_key = hmac.new(master, b"enc", hashlib.sha256).digest()
+    mac_key = hmac.new(master, b"mac", hashlib.sha256).digest()
+    nonce = secrets.token_bytes(16)
+    ct = _linux_stream_xor(enc_key, nonce, plaintext.encode("utf-8"))
+    tag = hmac.new(mac_key, b"lx1:" + nonce + ct, hashlib.sha256).digest()
+    return "lx1:" + base64.b64encode(nonce + tag + ct).decode("ascii")
+
+
+def _linux_decrypt(token: str) -> str:
+    if not token.startswith("lx1:"):
+        raise ValueError("Unsupported Linux vault ciphertext format.")
+    blob = base64.b64decode(token[4:].encode("ascii"))
+    if len(blob) < 48:
+        raise ValueError("Corrupted Linux vault ciphertext.")
+    nonce, tag, ct = blob[:16], blob[16:48], blob[48:]
+    master = _linux_master_key()
+    enc_key = hmac.new(master, b"enc", hashlib.sha256).digest()
+    mac_key = hmac.new(master, b"mac", hashlib.sha256).digest()
+    expected = hmac.new(mac_key, b"lx1:" + nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected):
+        raise ValueError("Vault authentication tag mismatch.")
+    return _linux_stream_xor(enc_key, nonce, ct).decode("utf-8")
 
 
 def dpapi_encrypt(plaintext: str) -> str:
-    """Encrypt a UTF-8 string using Windows DPAPI and return base64."""
+    """Encrypt a UTF-8 string using Windows DPAPI (or user-scoped authenticated encryption on Linux)."""
     if not plaintext:
         return ""
+    if sys.platform != "win32":
+        return _linux_encrypt(plaintext)
     raw = plaintext.encode("utf-8")
     in_buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = DATA_BLOB(len(raw), in_buf)
@@ -87,9 +166,11 @@ def dpapi_encrypt(plaintext: str) -> str:
 
 
 def dpapi_decrypt(ciphertext_b64: str) -> str:
-    """Decrypt a DPAPI base64 string back to UTF-8."""
+    """Decrypt a DPAPI (Windows) or lx1 (Linux) ciphertext string back to UTF-8."""
     if not ciphertext_b64:
         return ""
+    if sys.platform != "win32":
+        return _linux_decrypt(ciphertext_b64)
     raw = base64.b64decode(ciphertext_b64.encode("ascii"))
     in_buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = DATA_BLOB(len(raw), in_buf)
@@ -179,6 +260,11 @@ class Vault:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.config_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False), encoding="utf-8")
+        if sys.platform != "win32":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
         os.replace(tmp, self.config_path)
 
     def _load_history(self) -> list[dict[str, Any]]:

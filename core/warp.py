@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any
 
 
 from core.network import decode_win_bytes, humanize_win_error
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
 def _find_warp_cli() -> str | None:
     found = shutil.which("warp-cli")
     if found:
         return found
-    default_path = r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe"
-    import os
-    return default_path if os.path.exists(default_path) else None
+    if sys.platform == "win32":
+        default_path = r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe"
+        return default_path if os.path.exists(default_path) else None
+    return None
 
 
 def _run_warp(args: list[str], timeout: int = 8) -> tuple[int, str, str]:
@@ -27,12 +30,10 @@ def _run_warp(args: list[str], timeout: int = 8) -> tuple[int, str, str]:
     if not exe:
         return -1, "", "warp-cli bulunamadı"
     try:
-        res = subprocess.run(
-            [exe, *args],
-            capture_output=True,
-            timeout=timeout,
-            creationflags=CREATE_NO_WINDOW,
-        )
+        kwargs: dict[str, Any] = {"capture_output": True, "timeout": timeout}
+        if sys.platform == "win32" and CREATE_NO_WINDOW:
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        res = subprocess.run([exe, *args], **kwargs)
         out = decode_win_bytes(res.stdout).strip()
         err = humanize_win_error(decode_win_bytes(res.stderr).strip())
         return res.returncode, out, err
