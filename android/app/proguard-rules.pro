@@ -15,7 +15,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# OkHttp & Jsoup safety
+# OkHttp, Jsoup & Tink compile-only annotations safety
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
