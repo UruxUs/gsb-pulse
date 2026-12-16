@@ -382,15 +382,16 @@ class PulseEngine(context: Context) {
             }
             if (rapidDropDetected) {
                 addLog("warn", "Hızlı oturum düşüşü algılandı (muhtemel cihaz çakışması); Auto-Pilot paslaşmayı önlemek için duraklatıldı.")
-            } else if (settings.autoPilot &&
-                !portal.authenticated &&
-                !probe.online &&
-                wifi.connected &&
-                (wifi.isGsbNetwork || probe.captivePortal || portal.reachable) &&
-                !_state.value.yieldedToOtherDevice &&
-                !isSslCertErr
+            } else if (!isSslCertErr && shouldAutoPilotAttemptLogin(
+                    autoPilot = settings.autoPilot,
+                    wifi = wifi,
+                    probe = probe,
+                    portal = portal,
+                    yielded = _state.value.yieldedToOtherDevice,
+                    freshWifiConnect = false,
+                )
             ) {
-                // Session dropped while still connected to GSB Wi-Fi -> Auto-Pilot reconnect!
+                // Confirmed captive portal or reachable unauthenticated portal while offline -> Auto-Pilot reconnect!
                 onAutoPilotWifiTrigger(freshWifiConnect = false)
             }
             if (!quiet) {
@@ -557,12 +558,48 @@ class PulseEngine(context: Context) {
             refreshNow(quiet = true)
             return
         }
-        if (wifi.isGsbNetwork || probe.captivePortal) {
-            lastAutoPilotAttemptMs = System.currentTimeMillis()
-            addLog("info", "Auto-Pilot: GSB ağı / oturum düşüşü algılandı, başka cihazı atmadan yeniden bağlanılıyor…")
-            connectNowSuspend(silent = true, source = "autopilot")
+        val portalSnapshot = if (probe.captivePortal || freshWifiConnect) {
+            _state.value.portal
         } else {
+            portalClient.fetchStatus(allowInsecureSsl = settings.allowInsecureSsl)
+        }
+        if (shouldAutoPilotAttemptLogin(
+                autoPilot = settings.autoPilot,
+                wifi = wifi,
+                probe = probe,
+                portal = portalSnapshot,
+                yielded = _state.value.yieldedToOtherDevice,
+                freshWifiConnect = freshWifiConnect,
+            )
+        ) {
+            lastAutoPilotAttemptMs = System.currentTimeMillis()
+            addLog("info", "Auto-Pilot: Captive portal / oturum düşüşü algılandı, başka cihazı atmadan yeniden bağlanılıyor…")
+            connectNowSuspend(silent = true, source = "autopilot")
+        } else if (!wifi.isGsbNetwork && !probe.captivePortal && !portalSnapshot.reachable) {
             QuotaNotificationHelper.cancel(appContext)
+        }
+    }
+
+    companion object {
+        /**
+         * Pure decision guard matching desktop core/monitor.py:
+         * - NEVER attempts login when internet is online or session is already authenticated.
+         * - NEVER loops blindly when the portal is unreachable (e.g., DNS/VPN/outage) and no captive portal exists.
+         * - Triggers ONLY on confirmed captive portal, reachable unauthenticated portal, or fresh offline GSB join.
+         */
+        fun shouldAutoPilotAttemptLogin(
+            autoPilot: Boolean,
+            wifi: WifiInfoState,
+            probe: InternetProbe,
+            portal: PortalStatus,
+            yielded: Boolean,
+            freshWifiConnect: Boolean,
+        ): Boolean {
+            if (!autoPilot || !wifi.connected || yielded) return false
+            if (probe.online || portal.authenticated) return false
+            if (probe.captivePortal) return true
+            if (portal.reachable && !portal.authenticated) return true
+            return freshWifiConnect && wifi.isGsbNetwork && !wifi.vpnActive
         }
     }
 

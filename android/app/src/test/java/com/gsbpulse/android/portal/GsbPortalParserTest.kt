@@ -243,4 +243,52 @@ class GsbPortalParserTest {
         assertTrue(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(gsbWifi))
         assertTrue(com.gsbpulse.android.service.QuotaNotificationHelper.isConfirmedGsbContext(gsbAuthNoSsid))
     }
+
+    @Test
+    fun autoPilotNeverReconnectsWhenOnlineOrPortalUnreachableWithoutCaptivePortal() {
+        val gsbWifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "GSBWIFI", isGsbNetwork = true)
+        val gsbVpnWifi = gsbWifi.copy(vpnActive = true)
+        val onlineProbe = com.gsbpulse.android.data.InternetProbe(online = true, captivePortal = false)
+        val offlineNoCaptive = com.gsbpulse.android.data.InternetProbe(online = false, captivePortal = false)
+        val captiveProbe = com.gsbpulse.android.data.InternetProbe(online = false, captivePortal = true)
+        val unreachablePortal = com.gsbpulse.android.data.PortalStatus(reachable = false, authenticated = false)
+        val unauthPortal = com.gsbpulse.android.data.PortalStatus(reachable = true, authenticated = false)
+
+        // Internet online (even if portal unreachable due to DNS/VPN) -> NEVER reconnect!
+        assertFalse(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbWifi, probe = onlineProbe, portal = unreachablePortal, yielded = false, freshWifiConnect = false
+            )
+        )
+        // Portal unreachable & NOT captive portal (e.g., transient probe drop) -> NEVER loop blindly!
+        assertFalse(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbWifi, probe = offlineNoCaptive, portal = unreachablePortal, yielded = false, freshWifiConnect = false
+            )
+        )
+        // Fresh join while VPN active & no captive portal -> do NOT reconnect blindly
+        assertFalse(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbVpnWifi, probe = offlineNoCaptive, portal = unreachablePortal, yielded = false, freshWifiConnect = true
+            )
+        )
+        // Real captive portal while offline -> MUST reconnect!
+        assertTrue(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbWifi, probe = captiveProbe, portal = unreachablePortal, yielded = false, freshWifiConnect = false
+            )
+        )
+        // Portal reachable and explicitly says unauthenticated while offline -> MUST reconnect!
+        assertTrue(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbWifi, probe = offlineNoCaptive, portal = unauthPortal, yielded = false, freshWifiConnect = false
+            )
+        )
+        // Fresh GSB Wi-Fi join while offline without VPN -> allow initial login
+        assertTrue(
+            com.gsbpulse.android.engine.PulseEngine.shouldAutoPilotAttemptLogin(
+                autoPilot = true, wifi = gsbWifi, probe = offlineNoCaptive, portal = unreachablePortal, yielded = false, freshWifiConnect = true
+            )
+        )
+    }
 }

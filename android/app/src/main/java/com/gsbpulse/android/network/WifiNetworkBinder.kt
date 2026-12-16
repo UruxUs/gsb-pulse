@@ -138,9 +138,16 @@ class WifiNetworkBinder(private val context: Context) {
     }
 
     /**
-     * Probe real internet connectivity & captive-portal status strictly over the Wi-Fi network.
+     * Probe real internet connectivity & captive-portal status over Wi-Fi (with VPN & Android
+     * NET_CAPABILITY_VALIDATED awareness so active VPN/WARP/ByeDPI or brief congestion never
+     * causes false "offline" reconnect loops).
      */
-    fun probeInternet(timeoutMs: Long = 3500L): InternetProbe {
+    fun probeInternet(timeoutMs: Long = 4500L): InternetProbe {
+        val wifiNet = findWifiNetwork()
+        val wifiCaps = wifiNet?.let { connectivityManager.getNetworkCapabilities(it) }
+        val osCaptivePortal = wifiCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+        val osValidated = wifiCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
         val client = applyWifiBinding(
             OkHttpClient.Builder()
                 .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -158,7 +165,7 @@ class WifiNetworkBinder(private val context: Context) {
             try {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "GSBPulse-Android/2.0")
+                    .header("User-Agent", "GSBPulse-Android/2.1")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
@@ -173,6 +180,36 @@ class WifiNetworkBinder(private val context: Context) {
                 continue
             }
         }
-        return InternetProbe(online = false, captivePortal = false, latencyMs = null)
+
+        // If a VPN (WARP / ByeDPI / etc.) is active, raw Wi-Fi binding may be blocked by VPN policy;
+        // verify actual internet through the default (VPN) route before claiming offline!
+        if (isVpnActive()) {
+            val defaultClient = OkHttpClient.Builder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val t0 = System.nanoTime()
+            runCatching {
+                val req = Request.Builder()
+                    .url(urls.first())
+                    .header("User-Agent", "GSBPulse-Android/2.1")
+                    .build()
+                defaultClient.newCall(req).execute().use { resp ->
+                    val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+                    if (resp.code == 204) {
+                        return InternetProbe(online = true, captivePortal = false, latencyMs = elapsedMs)
+                    }
+                }
+            }
+        }
+
+        // Respect Android's own network validation when probes timed out transiently
+        if (osValidated && !osCaptivePortal) {
+            return InternetProbe(online = true, captivePortal = false, latencyMs = null)
+        }
+
+        return InternetProbe(online = false, captivePortal = osCaptivePortal, latencyMs = null)
     }
 }
