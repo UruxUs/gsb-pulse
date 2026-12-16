@@ -1,6 +1,7 @@
 package com.gsbpulse.android.portal
 
 import android.annotation.SuppressLint
+import android.content.Context
 import com.gsbpulse.android.data.LoginOutcome
 import com.gsbpulse.android.data.LoginResult
 import com.gsbpulse.android.data.OtherDevicePolicy
@@ -43,6 +44,7 @@ import kotlin.random.Random
  * - Automatically binds sockets & DNS to the active Android Wi-Fi network handle
  */
 class GsbPortalClient(
+    private val context: Context,
     private val binder: WifiNetworkBinder,
     private val logCallback: ((level: String, msg: String) -> Unit)? = null,
 ) {
@@ -50,6 +52,20 @@ class GsbPortalClient(
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
+
+    private val strictTrustManager: GsbTrustManager by lazy {
+        val tm = GsbTrustManager.getInstance(context)
+        log("info", "Sıkı TLS deposu hazır (Sistem + ${tm.loadedMozillaRootCount} Mozilla kök CA).")
+        tm
+    }
+
+    private val strictSslSocketFactory by lazy {
+        strictTrustManager.createSslSocketFactory()
+    }
+
+    @Volatile
+    var lastSslErrorDetail: String = ""
+        private set
 
     private fun log(level: String, msg: String) {
         logCallback?.invoke(level, msg)
@@ -94,7 +110,7 @@ class GsbPortalClient(
         binder.applyWifiBinding(b)
 
         if (insecurePortalSsl) {
-            // Only ever instantiated for https://wifi.gsb.gov.tr after strict TLS failed
+            // Only ever instantiated for https://wifi.gsb.gov.tr after user explicitly opts in
             val tm = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -105,6 +121,10 @@ class GsbPortalClient(
             }
             b.sslSocketFactory(ctx.socketFactory, tm)
             b.hostnameVerifier { hostname, _ -> hostname.equals("wifi.gsb.gov.tr", ignoreCase = true) }
+        } else {
+            // Strict TLS using Android System+User CAs + full bundled official Mozilla Root CA store
+            // OkHttp's strict default hostname verifier (OkHostnameVerifier) remains active!
+            b.sslSocketFactory(strictSslSocketFactory, strictTrustManager)
         }
         return b.build()
     }
@@ -140,18 +160,22 @@ class GsbPortalClient(
         }
 
         return try {
-            runWith(false)
+            val res = runWith(false)
+            lastSslErrorDetail = ""
+            res
         } catch (sslErr: SSLException) {
             if (!GsbPortalParser.isCertificateVerificationError(sslErr)) {
                 // Transient TLS handshake drop (e.g. evening congestion / connection reset / EOF)
                 // — do NOT treat as rogue certificate or fall back to insecure SSL; let retry loop handle it!
                 throw sslErr
             }
+            val detail = GsbTrustManager.formatDiagnostic(sslErr, strictTrustManager.lastRejectedCertSummary)
+            lastSslErrorDetail = detail
             if (allowInsecureSsl) {
-                log("warn", "Kullanıcı izniyle wifi.gsb.gov.tr için yedek SSL modu kullanılıyor…")
+                log("warn", "Kullanıcı izniyle wifi.gsb.gov.tr için yedek SSL modu kullanılıyor… ($detail)")
                 runWith(true)
             } else {
-                log("error", "SSL sertifikası doğrulanamadı — güvenlik nedeniyle işlem durduruldu.")
+                log("error", "SSL sertifikası doğrulanamadı — güvenlik nedeniyle işlem durduruldu. ($detail)")
                 throw sslErr
             }
         }
@@ -526,10 +550,14 @@ class GsbPortalClient(
                 }
             } catch (sslErr: SSLException) {
                 if (GsbPortalParser.isCertificateVerificationError(sslErr)) {
+                    val detail = lastSslErrorDetail.ifBlank {
+                        GsbTrustManager.formatDiagnostic(sslErr, strictTrustManager.lastRejectedCertSummary)
+                    }
                     return@withContext LoginResult(
                         outcome = LoginOutcome.SSL_ERROR,
                         message = "Portal SSL sertifikası doğrulanamadı (sahte ağ veya yanlış cihaz saati olabilir). Güvenlik için şifreniz gönderilmedi.",
                         attempts = attempt,
+                        sslErrorDetail = detail,
                     )
                 }
                 consecutiveGetTimeouts++

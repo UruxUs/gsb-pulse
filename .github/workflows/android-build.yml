@@ -68,10 +68,10 @@ jobs:
           path: dist-android/GSB-Pulse-Android.apk
           retention-days: 14
 
-      - name: Attach APK to v2.1.1 release if present (cloud-to-cloud)
+      - name: Attach APK to v2.1.2 release if present (cloud-to-cloud)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.1.1 >/dev/null 2>&1; then
-            gh release upload v2.1.1 dist-android/GSB-Pulse-Android.apk --clobber
+          if gh release view v2.1.2 >/dev/null 2>&1; then
+            gh release upload v2.1.2 dist-android/GSB-Pulse-Android.apk --clobber
           fi

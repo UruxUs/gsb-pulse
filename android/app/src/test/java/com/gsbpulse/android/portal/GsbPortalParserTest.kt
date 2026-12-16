@@ -132,4 +132,68 @@ class GsbPortalParserTest {
         assertFalse(GsbPortalParser.isCertificateVerificationError(resetErr))
         assertFalse(GsbPortalParser.isCertificateVerificationError(eofErr))
     }
+
+    @Test
+    fun loadsAllMozillaRootsAndValidatesGsbChainEvenWhenPlatformRejects() {
+        val rootsFile = java.io.File("src/main/res/raw/mozilla_roots.pem")
+        val interFile = java.io.File("src/main/res/raw/gsb_intermediates.pem")
+        assertTrue("mozilla_roots.pem missing at ${rootsFile.absolutePath}", rootsFile.exists())
+        assertTrue("gsb_intermediates.pem missing at ${interFile.absolutePath}", interFile.exists())
+
+        val rejectingPlatformTm = object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {
+                throw java.security.cert.CertificateException("Simulated old Android OS")
+            }
+            override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {
+                throw java.security.cert.CertificateException("Simulated old Android OS missing modern root CA")
+            }
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        }
+
+        val tm = rootsFile.inputStream().use { rs ->
+            interFile.inputStream().use { isStream ->
+                GsbTrustManager.fromPemStreams(rs, isStream, platformOverride = rejectingPlatformTm)
+            }
+        }
+
+        assertTrue("Expected >= 140 Mozilla roots, got ${tm.loadedMozillaRootCount}", tm.loadedMozillaRootCount >= 140)
+        assertEquals(2, tm.loadedIntermediateHintCount)
+
+        val issuerNames = tm.acceptedIssuers.map { it.subjectX500Principal.name }
+        assertTrue(issuerNames.any { "SSL.com TLS RSA Root CA 2022" in it })
+        assertTrue(issuerNames.any { "TUBITAK Kamu SM" in it })
+
+        // Validate real E-Tugra intermediate chain (full AND incomplete missing-intermediate chain)
+        val interCerts = GsbTrustManager.parsePemCertificates(interFile.readText(Charsets.UTF_8))
+        assertEquals(2, interCerts.size)
+
+        // Full chain: [E-Tugra SubCA 2, E-Tugra CA 2] -> anchored to SSL.com TLS RSA Root CA 2022
+        tm.checkServerTrusted(arrayOf(interCerts[0], interCerts[1]), "ECDHE_RSA")
+
+        // Incomplete chain (missing intermediate CA 2): PKIX must complete via bundled hints
+        tm.checkServerTrusted(arrayOf(interCerts[0]), "ECDHE_RSA")
+
+        // Negative security test: strict rejection when root is NOT trusted (MITM / rogue CA simulation)
+        val onlyIsrgPem = GsbTrustManager.parsePemCertificates(rootsFile.readText(Charsets.UTF_8))
+            .first { "ISRG Root X1" in it.subjectX500Principal.name }
+        val isrgOnlyStream = java.io.ByteArrayInputStream(
+            ("-----BEGIN CERTIFICATE-----\n" +
+                java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(onlyIsrgPem.encoded) +
+                "\n-----END CERTIFICATE-----\n").toByteArray(Charsets.US_ASCII)
+        )
+        val restrictedTm = GsbTrustManager.fromPemStreams(
+            rootPemStream = isrgOnlyStream,
+            intermediatePemStream = null,
+            platformOverride = rejectingPlatformTm,
+        )
+        var rejected = false
+        try {
+            restrictedTm.checkServerTrusted(arrayOf(interCerts[0], interCerts[1]), "ECDHE_RSA")
+        } catch (e: java.security.cert.CertificateException) {
+            rejected = true
+            val diag = GsbTrustManager.formatDiagnostic(e, restrictedTm.lastRejectedCertSummary)
+            assertTrue(diag.contains("E-Tugra"))
+        }
+        assertTrue("Expected untrusted chain to be strictly rejected", rejected)
+    }
 }

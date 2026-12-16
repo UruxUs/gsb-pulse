@@ -157,6 +157,7 @@ fun SimpleModeScreen(
     onOpenPortalBrowser: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onEnableInsecureSslAndRetry: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -283,8 +284,10 @@ fun SimpleModeScreen(
         if (state.sslErrorActive) {
             item {
                 SslErrorNoticeCard(
+                    errorDetail = state.sslErrorDetail,
                     onOpenAppSettings = onOpenAppSettings,
                     onEnableInsecureSslAndRetry = onEnableInsecureSslAndRetry,
+                    onCopyDiagnostics = onCopyDiagnostics,
                 )
             }
         }
@@ -421,6 +424,7 @@ fun DashboardScreen(
     onGoToAccounts: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onEnableInsecureSslAndRetry: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     val pres = rememberStatusPresentation(state)
@@ -536,8 +540,10 @@ fun DashboardScreen(
         if (state.sslErrorActive) {
             item {
                 SslErrorNoticeCard(
+                    errorDetail = state.sslErrorDetail,
                     onOpenAppSettings = onOpenAppSettings,
                     onEnableInsecureSslAndRetry = onEnableInsecureSslAndRetry,
+                    onCopyDiagnostics = onCopyDiagnostics,
                 )
             }
         }
@@ -1040,6 +1046,8 @@ fun SettingsScreen(
     onAllowInsecureSslToggle: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
+    onReportIssue: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
     onOpenDnsSettings: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -1213,6 +1221,43 @@ fun SettingsScreen(
             }
         }
 
+        // Zero-Risk Developer Feedback & Sanitized Diagnostics
+        item {
+            TactileCard {
+                Text("Geri Bildirim / Geliştiriciye Yaz", color = c.text1, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Sorun, öneri veya hata bildirimi için doğrudan GitHub Issues sayfasını açabilir ya da şifresiz tanı bilgisini panoya kopyalayabilirsiniz. Hiçbir veri otomatik gönderilmez; TC, şifre, ad veya IP içermez.",
+                    color = c.text2,
+                    fontSize = 11.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onReportIssue,
+                        modifier = Modifier.weight(1.25f),
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, c.olive),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text("GitHub'da Sorun Bildir", color = c.olive, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onCopyDiagnostics,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text("Tanı Kopyala", color = c.text1, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+
         // Live Sanitized Log Console
         item {
             TactileCard {
@@ -1344,8 +1389,10 @@ private fun YieldedNoticeCard(message: String, onTakeOver: () -> Unit) {
 
 @Composable
 private fun SslErrorNoticeCard(
+    errorDetail: String,
     onOpenAppSettings: () -> Unit,
     onEnableInsecureSslAndRetry: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
 ) {
     val c = LocalPulseColors.current
     var showRiskConfirm by remember { mutableStateOf(false) }
@@ -1394,6 +1441,25 @@ private fun SslErrorNoticeCard(
             color = c.text2,
             fontSize = 12.sp,
         )
+        if (errorDetail.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(c.bgWell)
+                    .border(1.dp, c.border, RoundedCornerShape(4.dp))
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = errorDetail,
+                    color = c.text2,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 14.sp,
+                )
+            }
+        }
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1416,6 +1482,15 @@ private fun SslErrorNoticeCard(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             ) {
                 Text("Yedek SSL ile Dene", color = c.crimson, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+        if (errorDetail.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = onCopyDiagnostics,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Text("Teknik Tanıyı Kopyala (Geliştiriciye İlet)", color = c.text3, fontSize = 11.sp)
             }
         }
     }

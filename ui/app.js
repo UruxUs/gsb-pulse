@@ -1196,6 +1196,29 @@
     });
   }
 
+  // Zero-risk developer feedback & sanitized diagnostics copy
+  const btnOpenFeedback = $("#btn-open-feedback");
+  if (btnOpenFeedback) {
+    btnOpenFeedback.addEventListener("click", () => {
+      if (api() && api().open_feedback_page) api().open_feedback_page();
+    });
+  }
+  const btnCopyDiag = $("#btn-copy-diag");
+  if (btnCopyDiag) {
+    btnCopyDiag.addEventListener("click", async () => {
+      if (!api() || !api().get_sanitized_diagnostics) return;
+      try {
+        const text = await api().get_sanitized_diagnostics();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        }
+        showToast("Şifresiz tanı bilgisi panoya kopyalandı.", "success", 3200);
+      } catch (_) {
+        showToast("Tanı bilgisi kopyalanamadı.", "warn");
+      }
+    });
+  }
+
   // ── Backend Event Receiver ──────────────────────────────────────────────
   window.__pulseEvent = (type, payload) => {
     if (type === "state") renderState(payload);

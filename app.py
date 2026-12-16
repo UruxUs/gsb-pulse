@@ -151,6 +151,42 @@ class DesktopAPI:
             return True
         return False
 
+    def get_sanitized_diagnostics(self) -> str:
+        import platform
+        snap = self.engine.get_snapshot()
+        portal = snap.get("portal") or {}
+        wifi = snap.get("wifi") or {}
+        settings = snap.get("settings") or {}
+        ver = snap.get("app_version") or "2.1.0"
+        os_info = f"{platform.system()} {platform.release()}"
+        band = wifi.get("band") or ("Bağlı" if wifi.get("connected") else "Yok")
+        ssl_mode = "Sıkı (Varsayılan)" if settings.get("verify_ssl", True) else "Yedek SSL (Açık)"
+        last_err = portal.get("error") or "Yok"
+        return (
+            f"Uygulama: GSB Pulse Masaüstü v{ver}\n"
+            f"Sistem: {os_info}\n"
+            f"Durum: {snap.get('overall_status', '?')} | Wi-Fi: {band}\n"
+            f"SSL Modu: {ssl_mode}\n"
+            f"Son Portal Hatası: {last_err}"
+        )
+
+    def open_feedback_page(self) -> bool:
+        from urllib.parse import quote
+        diag = self.get_sanitized_diagnostics()
+        ver = self.engine.get_snapshot().get("app_version") or "2.1.0"
+        title = f"[Masaüstü v{ver}] Geri Bildirim / Sorun Bildirimi"
+        body = (
+            "### Yaşadığınız Sorun veya Öneri\n"
+            "(Kısaca açıklayın)\n\n"
+            "### Teknik Bilgi (Şifresiz / Kişisel Veri İçermez)\n"
+            "```\n"
+            f"{diag}\n"
+            "```\n"
+        )
+        url = f"https://github.com/UruxUs/gsb-pulse/issues/new?title={quote(title)}&body={quote(body)}"
+        webbrowser.open(url)
+        return True
+
     # ── Accounts ─────────────────────────────────────────────────────────────
 
     def add_account(self, label: str, tc: str, password: str, make_active: bool = True) -> dict[str, Any]:

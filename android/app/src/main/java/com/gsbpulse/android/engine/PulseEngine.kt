@@ -1,6 +1,8 @@
 package com.gsbpulse.android.engine
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import com.gsbpulse.android.BuildConfig
 import com.gsbpulse.android.data.AccessPointItem
 import com.gsbpulse.android.data.AccountSafe
@@ -61,6 +63,7 @@ data class PulseUiState(
     val pendingKick: PendingKickContext? = null,
     val captchaNeeded: Boolean = false,
     val sslErrorActive: Boolean = false,
+    val sslErrorDetail: String = "",
     val yieldedToOtherDevice: Boolean = false,
     val yieldMessage: String = "",
     val radarScanning: Boolean = false,
@@ -83,7 +86,7 @@ class PulseEngine(context: Context) {
     val binder = WifiNetworkBinder(appContext)
     val radarScanner = WifiRadarScanner(appContext)
     val speedTester = SpeedTester(binder)
-    val portalClient = GsbPortalClient(binder) { lvl, msg -> addLog(lvl, msg) }
+    val portalClient = GsbPortalClient(appContext, binder) { lvl, msg -> addLog(lvl, msg) }
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
 
@@ -258,6 +261,7 @@ class PulseEngine(context: Context) {
                     overallStatus = OverallStatus.CONNECTING,
                     captchaNeeded = false,
                     sslErrorActive = false,
+                    sslErrorDetail = "",
                     yieldedToOtherDevice = if (!isAutoPilot) false else it.yieldedToOtherDevice,
                     yieldMessage = if (!isAutoPilot) "" else it.yieldMessage,
                 )
@@ -321,6 +325,7 @@ class PulseEngine(context: Context) {
                     pendingKick = if (res.outcome == LoginOutcome.NEEDS_KICK_CONFIRMATION) res.pendingKick else null,
                     captchaNeeded = res.outcome == LoginOutcome.CAPTCHA_REQUIRED,
                     sslErrorActive = res.outcome == LoginOutcome.SSL_ERROR,
+                    sslErrorDetail = if (res.outcome == LoginOutcome.SSL_ERROR) res.sslErrorDetail else "",
                     yieldedToOtherDevice = if (yieldedNow) true else if (portal.authenticated) false else it.yieldedToOtherDevice,
                     yieldMessage = if (yieldedNow) yieldText else if (portal.authenticated) "" else it.yieldMessage,
                     liveSessionSeconds = portal.sessionSeconds,
@@ -632,4 +637,39 @@ class PulseEngine(context: Context) {
     fun setTheme(theme: AppTheme) = updateSettings { it.copy(theme = theme) }
     fun setUiMode(mode: UiMode) = updateSettings { it.copy(uiMode = mode) }
     fun setOtherDevicePolicy(policy: OtherDevicePolicy) = updateSettings { it.copy(otherDevicePolicy = policy) }
+
+    /**
+     * Builds a strictly sanitized technical diagnostics summary for user-initiated issue reports.
+     * Contains ZERO personal/secret data (no TC, password, owner name, IP, MAC, or Wi-Fi name).
+     */
+    fun buildSanitizedDiagnostics(): String {
+        val st = _state.value
+        val device = "${Build.MANUFACTURER.trim()} ${Build.MODEL.trim()}".trim()
+        val lastErr = st.sslErrorDetail.ifBlank { st.portal.error }.ifBlank { "Yok" }
+        return buildString {
+            appendLine("Uygulama: GSB Pulse Android v${BuildConfig.VERSION_NAME}")
+            appendLine("Cihaz: $device (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            appendLine("Durum: ${st.overallStatus.name} | Wi-Fi: ${if (st.wifi.connected) st.wifi.band.ifBlank { "Bağlı" } else "Bağlı Değil"}")
+            appendLine("Özel DNS: ${if (st.wifi.privateDnsActive) "Aktif" else "Kapalı"} | Yedek SSL: ${if (st.settings.allowInsecureSsl) "Açık" else "Kapalı (Sıkı)"}")
+            append("Son Hata: $lastErr")
+        }
+    }
+
+    /**
+     * Builds a standard GitHub Issues URL that opens in the user's browser ONLY on explicit tap.
+     * Sends zero background telemetry.
+     */
+    fun buildGithubIssueUrl(): String {
+        val title = "[Android v${BuildConfig.VERSION_NAME}] Geri Bildirim / Sorun Bildirimi"
+        val body = buildString {
+            appendLine("### Yaşadığınız Sorun veya Öneri")
+            appendLine("(Kısaca açıklayın)")
+            appendLine()
+            appendLine("### Teknik Bilgi (Şifresiz / Kişisel Veri İçermez)")
+            appendLine("```")
+            appendLine(buildSanitizedDiagnostics())
+            appendLine("```")
+        }
+        return "https://github.com/UruxUs/gsb-pulse/issues/new?title=${Uri.encode(title)}&body=${Uri.encode(body)}"
+    }
 }

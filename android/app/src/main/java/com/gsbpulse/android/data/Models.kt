@@ -109,6 +109,7 @@ data class LoginResult(
     val portalStatus: PortalStatus? = null,
     val pendingKick: PendingKickContext? = null,
     val deviceSummary: String = "",
+    val sslErrorDetail: String = "",
 )
 
 data class WifiInfoState(

@@ -1,6 +1,9 @@
 package com.gsbpulse.android
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -338,6 +341,12 @@ private fun GsbPulseRoot(
                 engine.updateSettings { it.copy(allowInsecureSsl = true) }
                 engine.connectNow()
             }
+            val copyDiagnostics: () -> Unit = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val text = engine.buildSanitizedDiagnostics()
+                cm?.setPrimaryClip(ClipData.newPlainText("GSB Pulse Tanı", text))
+                engine.showToast("Şifresiz tanı bilgisi panoya kopyalandı.")
+            }
 
             if (state.settings.uiMode == UiMode.SIMPLE) {
                 SimpleModeScreen(
@@ -352,6 +361,7 @@ private fun GsbPulseRoot(
                     onOpenPortalBrowser = onOpenPortalBrowser,
                     onOpenAppSettings = openAppSettings,
                     onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
+                    onCopyDiagnostics = copyDiagnostics,
                 )
             } else {
                 when (selectedTab) {
@@ -366,6 +376,7 @@ private fun GsbPulseRoot(
                         onGoToAccounts = { selectedTab = 2 },
                         onOpenAppSettings = openAppSettings,
                         onEnableInsecureSslAndRetry = enableInsecureSslAndRetry,
+                        onCopyDiagnostics = copyDiagnostics,
                     )
                     1 -> RadarScreen(
                         state = state,
@@ -397,6 +408,8 @@ private fun GsbPulseRoot(
                         },
                         onCheckUpdates = { engine.checkForUpdatesManual() },
                         onOpenReleaseUrl = onOpenExternalUrl,
+                        onReportIssue = { onOpenExternalUrl(engine.buildGithubIssueUrl()) },
+                        onCopyDiagnostics = copyDiagnostics,
                         onOpenDnsSettings = onOpenDnsSettings,
                         onClearLogs = { engine.clearLogs() },
                     )
