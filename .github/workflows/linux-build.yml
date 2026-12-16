@@ -14,6 +14,8 @@ on:
 jobs:
   build-linux:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -128,3 +130,14 @@ jobs:
             dist/GSB-Pulse-Linux-x86_64
             dist/GSB-Pulse-Linux-amd64.deb
           retention-days: 14
+
+      - name: Attach Linux binaries directly to Release v2.1.0 (cloud-to-cloud)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v2.1.0 >/dev/null 2>&1; then
+            gh release upload v2.1.0 \
+              dist/GSB-Pulse-Linux-x86_64 \
+              dist/GSB-Pulse-Linux-amd64.deb \
+              --clobber
+          fi
