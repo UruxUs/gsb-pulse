@@ -1,5 +1,5 @@
 #define MyAppName "GSB Pulse"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "UruxUs"
 #define MyAppURL "https://github.com/UruxUs/gsb-pulse"
 #define MyAppExeName "GSB Pulse.exe"

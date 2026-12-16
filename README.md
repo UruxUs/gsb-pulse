@@ -2,13 +2,13 @@
 
 > **Not:** Bu proje baştan sona **vibecoding** ile geliştirilmiştir. Yurt internetiyle uğraşırken hayatı kolaylaştırmak için ortaya çıktı — umarım sizin de işinizi görür.
 
-KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için modern masaüstü bağlantı, canlı kota takip ve ağ yönetim aracı.
+KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için **Windows** ve **Android** destekli açık kaynak bağlantı, canlı kota takip ve ağ yönetim aracı.
 
 ---
 
 ## Görseller
 
-![Genel Bakış](docs/screenshots/dashboard.png)
+![Genel Bakış (Windows)](docs/screenshots/dashboard.png)
 
 <details>
 <summary>Diğer ekran görüntüleri (Modem & Radar, Sade Mod)</summary>
@@ -21,27 +21,39 @@ KYK / GSB yurt ağları (`GSBWIFI` / `wifi.gsb.gov.tr`) için modern masaüstü 
 
 ---
 
-## Ne İşe Yarar?
+## Özellikler
 
+### Windows & Android Ortak
 - **Tek Tıkla Bağlan & Yoğun Saat Modu:** Akşam yoğunluğunda hızlı yeniden deneme, çift kapı yarışı ve ViewState yedeğiyle tarayıcı beklemeden giriş yapar.
-- **Canlı Kota & Günlük Bütçe:** Genel ve Sosyal Medya kotanızı, kalan süreyi ve günlük güvenli harcama sınırını gösterir.
-- **Başka Cihaz Bağlıysa Seçenek:** Telefonunuz veya başka bir cihaz açıksa tercihlerinize göre **Bana Sor**, **Otomatik At** ya da **Sadece Bildir** modlarıyla yönetir.
-- **Modem & Sinyal Radarı:** Çevredeki 2.4 GHz / 5 GHz GSB erişim noktalarını sinyal, bağlı kişi sayısı ve kanal yoğunluğuna göre puanlar; en iyisini önerir ve seçmenizi sağlar.
-- **DNS Yönetimi & Anlık Hız Testi:** Tek tıkla özel DNS aç/kapat, DNS hız ölçümü, önbellek temizleme ve kota dostu indirme/yükleme hız testi.
-- **Auto-Pilot & Cloudflare WARP:** 8 saatte bir düşen oturumları arka planda yeniler, isterseniz WARP tünelini yönetir, sistem tepsisinde çalışır.
-- **Şifreli Çoklu Hesap:** Birden fazla hesabı Windows DPAPI ile yerel olarak şifreleyip saklar (eski `gsbwifi-bypass` `config.ini` dosyalarını tek tıkla içe aktarır).
-- **Sade / Gelişmiş Mod & 4 Tema:** Teknik detay istemeyenler için tek ekranlı *Sade Mod*, detay sevenler için *Gelişmiş Mod* ve 4 farklı görünüm tarzı.
+- **Canlı Kota & Günlük Bütçe:** Genel ve Sosyal Medya kotanızı, kalan süreyi ve günlük harcama sınırınızı canlı gösterir.
+- **Başka Cihaz Yönetimi & Paslaşma Koruması:** **Bana Sor**, **Otomatik At** veya **Dokunma** seçenekleriyle diğer cihazı yönetir. Hem PC hem telefonda kullananlar için arka plan Auto-Pilot hiçbir cihazlar arası iletişim olmadan paslaşmayı otomatik engeller.
+- **Sade / Gelişmiş Mod & 4 Tema:** Günlük kullanım için tek ekranlı *Sade Mod*, detay sevenler için *Gelişmiş Mod* ve 4 düz tema (`Komuta`, `Kâğıt`, `Fosfor`, `Grafit`).
+- **Kota Dostu Hız Testi & Otomatik Çıkış:** ~1.8 MB ile anlık indirme/yükleme/ping ölçer; uyurken oturumu kapatmak için zamanlayıcı kurabilirsiniz.
+
+### Android Sürümü (`1.5 MB` Yerel Kotlin + Jetpack Compose)
+- **Mobil Veriyi Kapatmadan Giriş:** Portal isteklerini doğrudan Android'in Wi-Fi arayüzüne bağlar; mobil veri açıkken bile `wifi.gsb.gov.tr` girişi ve kota takibi çalışır.
+- **Bildirim Çubuğunda Canlı Kota & Auto-Pilot:** GSB Wi-Fi'ye bağlanınca arka planda oturum açar, kalan kotayı bildirim çubuğunda canlı tutar.
+- **Özel DNS Algılama:** Telefonunuzdaki Özel DNS kotayı gizliyorsa sizi uyarır ve tek dokunuşla ilgili ayara götürür.
+- **5 GHz / 2.4 GHz Modem Radarı:** Çevredeki GSB modemlerini skorlar *(Android'in Wi-Fi/sinyal kısıtları nedeniyle BSSID kilidi her cihazda aynı verimde çalışmayabilir)*.
+
+### Windows Sürümü
+- **Modem & Sinyal Radarı:** Çevredeki 2.4 GHz / 5 GHz erişim noktalarını bağlı cihaz sayısı ve kanal yoğunluğuna göre puanlar.
+- **DNS Yönetimi & Cloudflare WARP:** Tek tıkla özel DNS aç/kapat, DNS hız ölçümü, önbellek temizleme ve WARP kontrolü.
+- **Sistem Tepsisi & Eski Hesap Aktarımı:** Arka planda düşük kaynakla çalışır; eski `gsbwifi-bypass` `config.ini` dosyalarını tek tıkla şifreli kasaya aktarır.
 
 ---
 
-## Kurulum
+## İndirme & Kurulum
 
-### 1. Hazır Kurulum veya Tek Dosya (.exe)
-[Releases](https://github.com/UruxUs/gsb-pulse/releases/latest) sayfasından ihtiyacınıza göre birini indirin:
-- **`GSB-Pulse-Setup.exe`** — Klasik Windows kurulum sihirbazı (Başlat Menüsü, Masaüstü kısayolu, kaldırma desteği).
-- **`GSB Pulse.exe`** — Kurulumsuz, tek dosya taşınabilir (portable) sürüm.
+[Releases](https://github.com/UruxUs/gsb-pulse/releases/latest) sayfasından cihazınıza uygun dosyayı indirin:
 
-### 2. Kaynak Koddan Çalıştırma
+| Platform | Dosya | Açıklama |
+|---|---|---|
+| **Windows** | `GSB-Pulse-Setup.exe` | Klasik kurulum sihirbazı (Başlat Menüsü, Masaüstü kısayolu, kaldırma) |
+| **Windows** | `GSB-Pulse-Portable.exe` | Kurulumsuz, tek dosya taşınabilir sürüm |
+| **Android** | `GSB-Pulse-Android.apk` | Android 8.0+ (API 26+) yerel uygulama (`~1.5 MB`) |
+
+### Kaynak Koddan Çalıştırma (Windows)
 ```bash
 git clone https://github.com/UruxUs/gsb-pulse.git
 cd gsb-pulse
@@ -51,18 +63,14 @@ pip install -r requirements.txt
 python app.py
 ```
 
-*.exe olarak derlemek için:*
-```powershell
-powershell -ExecutionPolicy Bypass -File build_exe.ps1
-```
-
 ---
 
 ## Gizlilik & Güvenlik
 
-- T.C. Kimlik numaranız ve şifreniz yalnızca kendi bilgisayarınızda **Windows DPAPI** ile şifrelenir (`%APPDATA%\GSBPulse\config.json`).
-- Kimlik bilgileri yalnızca `https://wifi.gsb.gov.tr` adresine gönderilir; günlük dosyalarına (log) hiçbir zaman yazılmaz.
+- **Yerel Donanım Şifrelemesi:** T.C. Kimlik numaranız ve şifreniz Windows'ta **DPAPI**, Android'de **Android Keystore (AES-256-GCM)** ile yalnızca kendi cihazınızda şifrelenir; log dosyalarına asla yazılmaz.
+- **Sıkı SSL Sertifika Doğrulaması:** Kimlik bilgileri yalnızca `https://wifi.gsb.gov.tr` adresine ve geçerli sertifika doğrulamasıyla gönderilir. Sertifika doğrulanamazsa giriş durdurulur (Windows'ta yerel sertifika deposu `truststore` kullanılır; yalnızca sertifika hatası yaşanırsa Ayarlar'dan açık risk uyarısıyla yedek mod açılabilir).
+- **Sıfır Arka Plan Telemetrisi:** Uygulama dış sunuculara hiçbir veri göndermez. Güncelleme kontrolü yalnızca siz Ayarlar'dan *"Kontrol Et"* düğmesine bastığınızda GitHub Releases API'sinden son sürüm numarasını salt-okunur biçimde okur ve dosya indirmez.
 
 ---
 
-Umarım işinizi görür! Eksik veya fikir varsa Issue açabilirsiniz.
+Umarım işinizi görür! Öneri veya hata bildirimi için Issue / PR açabilirsiniz.
