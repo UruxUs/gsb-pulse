@@ -1,0 +1,481 @@
+package com.gsbpulse.android.engine
+
+import android.content.Context
+import com.gsbpulse.android.data.AccessPointItem
+import com.gsbpulse.android.data.AccountSafe
+import com.gsbpulse.android.data.AppSettings
+import com.gsbpulse.android.data.AppTheme
+import com.gsbpulse.android.data.InternetProbe
+import com.gsbpulse.android.data.LogEntry
+import com.gsbpulse.android.data.LoginOutcome
+import com.gsbpulse.android.data.OtherDevicePolicy
+import com.gsbpulse.android.data.OverallStatus
+import com.gsbpulse.android.data.PendingKickContext
+import com.gsbpulse.android.data.PortalStatus
+import com.gsbpulse.android.data.SpeedTestResult
+import com.gsbpulse.android.data.UiMode
+import com.gsbpulse.android.data.WifiInfoState
+import com.gsbpulse.android.network.SpeedTester
+import com.gsbpulse.android.network.WifiNetworkBinder
+import com.gsbpulse.android.portal.GsbPortalClient
+import com.gsbpulse.android.radar.WifiRadarScanner
+import com.gsbpulse.android.vault.SecureVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class ToastMessage(
+    val id: Long = System.currentTimeMillis(),
+    val text: String,
+    val isError: Boolean = false,
+)
+
+data class PulseUiState(
+    val overallStatus: OverallStatus = OverallStatus.NO_WIFI,
+    val busy: Boolean = false,
+    val busyMessage: String = "",
+    val wifi: WifiInfoState = WifiInfoState(),
+    val internet: InternetProbe = InternetProbe(),
+    val portal: PortalStatus = PortalStatus(reachable = false, authenticated = false),
+    val dnsBlocksQuota: Boolean = false,
+    val accounts: List<AccountSafe> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val isHardwareEncrypted: Boolean = true,
+    val pendingKick: PendingKickContext? = null,
+    val captchaNeeded: Boolean = false,
+    val radarScanning: Boolean = false,
+    val radarAps: List<AccessPointItem> = emptyList(),
+    val radarError: String = "",
+    val speedTest: SpeedTestResult = SpeedTestResult(),
+    val autoLogoutAtMs: Long? = null,
+    val liveSessionSeconds: Int = 0,
+    val logs: List<LogEntry> = emptyList(),
+    val toast: ToastMessage? = null,
+)
+
+class PulseEngine(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val vault = SecureVault(appContext)
+    val binder = WifiNetworkBinder(appContext)
+    val radarScanner = WifiRadarScanner(appContext)
+    val speedTester = SpeedTester(binder)
+    val portalClient = GsbPortalClient(binder) { lvl, msg -> addLog(lvl, msg) }
+
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
+
+    private val _state = MutableStateFlow(
+        PulseUiState(
+            accounts = vault.listAccountsSafe(),
+            settings = vault.getSettings(),
+            isHardwareEncrypted = vault.isHardwareEncrypted,
+        )
+    )
+    val state: StateFlow<PulseUiState> = _state.asStateFlow()
+
+    private var tickerJob: Job? = null
+    private var autoLogoutJob: Job? = null
+    private var lastAutoPilotAttemptMs: Long = 0L
+
+    init {
+        addLog("info", "GSB Pulse Android başlatıldı (Android Keystore ${if (vault.isHardwareEncrypted) "aktif" else "yedek"}).")
+        startLiveTicker()
+        refreshNow(quiet = true)
+    }
+
+    private fun startLiveTicker() {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                val cur = _state.value
+                if (cur.portal.authenticated && cur.portal.sessionSeconds > 0) {
+                    val elapsed = ((System.currentTimeMillis() - cur.portal.fetchedAtMs) / 1000L).toInt().coerceAtLeast(0)
+                    _state.update { it.copy(liveSessionSeconds = cur.portal.sessionSeconds + elapsed) }
+                }
+            }
+        }
+    }
+
+    fun addLog(level: String, message: String) {
+        val ts = timeFmt.format(Date())
+        val entry = LogEntry(ts, level, message)
+        _state.update { st ->
+            val next = (st.logs + entry).takeLast(180)
+            st.copy(logs = next)
+        }
+    }
+
+    fun clearLogs() {
+        _state.update { it.copy(logs = emptyList()) }
+    }
+
+    fun showToast(text: String, isError: Boolean = false) {
+        _state.update { it.copy(toast = ToastMessage(text = text, isError = isError)) }
+    }
+
+    fun dismissToast() {
+        _state.update { it.copy(toast = null) }
+    }
+
+    private fun computeOverallStatus(
+        busy: Boolean,
+        wifi: WifiInfoState,
+        internet: InternetProbe,
+        portal: PortalStatus,
+    ): Pair<OverallStatus, Boolean> {
+        if (busy) return OverallStatus.CONNECTING to false
+        if (!wifi.connected) return OverallStatus.NO_WIFI to false
+
+        val isLikelyGsb = wifi.isGsbNetwork || portal.reachable || internet.captivePortal
+        val dnsBlocks = !portal.reachable && internet.online && wifi.privateDnsActive
+
+        val overall = when {
+            portal.authenticated -> OverallStatus.CONNECTED
+            dnsBlocks -> OverallStatus.DNS_BLOCKED
+            internet.online && wifi.isGsbNetwork -> OverallStatus.CONNECTED
+            internet.captivePortal || portal.reachable -> OverallStatus.PORTAL_LOGIN_NEEDED
+            wifi.isGsbNetwork -> OverallStatus.PORTAL_LOGIN_NEEDED
+            !isLikelyGsb && wifi.ssid.isNotBlank() -> OverallStatus.NON_GSB_WIFI
+            else -> OverallStatus.PORTAL_LOGIN_NEEDED
+        }
+        return overall to dnsBlocks
+    }
+
+    fun refreshNow(quiet: Boolean = false) {
+        scope.launch {
+            if (!quiet) {
+                _state.update { it.copy(busy = true, busyMessage = "Bağlantı ve kota kontrol ediliyor…") }
+            }
+            val wifi = binder.getWifiInfoState()
+            val probe = if (wifi.connected) binder.probeInternet() else InternetProbe()
+            val portal = if (wifi.connected) portalClient.fetchStatus() else PortalStatus(false, false)
+
+            if (portal.authenticated) {
+                vault.getActiveAccountId()?.let { accId ->
+                    val prim = portal.primaryPackage
+                    vault.updateAccountQuotaSnapshot(
+                        accountId = accId,
+                        ownerName = portal.ownerName,
+                        remainingMb = prim?.remainingMb,
+                        totalMb = prim?.totalMb,
+                    )
+                }
+            }
+
+            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            _state.update {
+                it.copy(
+                    overallStatus = overall,
+                    busy = false,
+                    busyMessage = "",
+                    wifi = wifi,
+                    internet = probe,
+                    portal = portal,
+                    dnsBlocksQuota = dnsBlocks,
+                    accounts = vault.listAccountsSafe(),
+                    liveSessionSeconds = portal.sessionSeconds,
+                )
+            }
+            if (!quiet) {
+                when {
+                    portal.authenticated -> showToast("Kota ve oturum güncellendi.")
+                    dnsBlocks -> showToast("İnternet var ama Özel DNS portalı engelliyor.", isError = true)
+                    !wifi.connected -> showToast("Wi-Fi bağlantısı yok.", isError = true)
+                    else -> showToast("GSB Wi-Fi oturumu kapalı, giriş yapabilirsiniz.")
+                }
+            }
+        }
+    }
+
+    fun connectNow(silent: Boolean = false) {
+        scope.launch {
+            if (_state.value.busy) return@launch
+
+            val creds = vault.getActiveCredentials()
+            if (creds == null) {
+                if (!silent) showToast("Önce Hesaplar bölümünden GSB hesabınızı ekleyin.", isError = true)
+                addLog("warn", "Kayıtlı hesap bulunmadığı için giriş başlatılamadı.")
+                return@launch
+            }
+            val (accId, tc, pw) = creds
+            val settings = vault.getSettings()
+
+            _state.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "GSB Wi-Fi bağlantısı başlatılıyor…",
+                    overallStatus = OverallStatus.CONNECTING,
+                    captchaNeeded = false,
+                )
+            }
+
+            val res = portalClient.login(
+                tc = tc,
+                password = pw,
+                otherDevicePolicy = settings.otherDevicePolicy,
+                maxRetries = if (settings.peakHourMode) 6 else 3,
+                peakHourMode = settings.peakHourMode,
+                progressCb = { msg ->
+                    _state.update { it.copy(busyMessage = msg) }
+                },
+            )
+
+            val wifi = binder.getWifiInfoState()
+            val probe = if (res.outcome == LoginOutcome.CONNECTED || res.outcome == LoginOutcome.ALREADY_CONNECTED) {
+                binder.probeInternet()
+            } else {
+                _state.value.internet
+            }
+            val portal = res.portalStatus ?: _state.value.portal
+
+            if (portal.authenticated) {
+                val prim = portal.primaryPackage
+                vault.updateAccountQuotaSnapshot(accId, portal.ownerName, prim?.remainingMb, prim?.totalMb)
+            }
+
+            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            _state.update {
+                it.copy(
+                    overallStatus = overall,
+                    busy = false,
+                    busyMessage = "",
+                    wifi = wifi,
+                    internet = probe,
+                    portal = portal,
+                    dnsBlocksQuota = dnsBlocks,
+                    accounts = vault.listAccountsSafe(),
+                    pendingKick = if (res.outcome == LoginOutcome.NEEDS_KICK_CONFIRMATION) res.pendingKick else null,
+                    captchaNeeded = res.outcome == LoginOutcome.CAPTCHA_REQUIRED,
+                    liveSessionSeconds = portal.sessionSeconds,
+                )
+            }
+
+            val logLvl = when (res.outcome) {
+                LoginOutcome.CONNECTED, LoginOutcome.ALREADY_CONNECTED -> "ok"
+                LoginOutcome.NEEDS_KICK_CONFIRMATION, LoginOutcome.OTHER_DEVICE_CONNECTED -> "warn"
+                else -> "error"
+            }
+            addLog(logLvl, res.message)
+            if (!silent || res.outcome == LoginOutcome.CONNECTED) {
+                showToast(
+                    res.message,
+                    isError = res.outcome !in setOf(LoginOutcome.CONNECTED, LoginOutcome.ALREADY_CONNECTED, LoginOutcome.NEEDS_KICK_CONFIRMATION),
+                )
+            }
+        }
+    }
+
+    /**
+     * Triggered by Auto-Pilot Foreground Service when Wi-Fi connects to GSBWIFI.
+     */
+    fun onAutoPilotWifiTrigger() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoPilotAttemptMs < 15_000L) return
+        val settings = vault.getSettings()
+        if (!settings.autoPilot) return
+
+        scope.launch {
+            val wifi = binder.getWifiInfoState()
+            if (!wifi.connected) return@launch
+            val probe = binder.probeInternet()
+            if (probe.online) {
+                refreshNow(quiet = true)
+                return@launch
+            }
+            if (wifi.isGsbNetwork || probe.captivePortal) {
+                lastAutoPilotAttemptMs = System.currentTimeMillis()
+                addLog("info", "Auto-Pilot: GSB ağı algılandı, otomatik giriş deneniyor…")
+                connectNow(silent = true)
+            }
+        }
+    }
+
+    fun confirmKick(rememberAuto: Boolean) {
+        val pending = _state.value.pendingKick ?: return
+        if (rememberAuto) {
+            updateSettings { it.copy(otherDevicePolicy = OtherDevicePolicy.AUTO) }
+        }
+        _state.update {
+            it.copy(
+                pendingKick = null,
+                busy = true,
+                busyMessage = "Diğer cihazın oturumu sonlandırılıyor…",
+                overallStatus = OverallStatus.CONNECTING,
+            )
+        }
+        scope.launch {
+            val res = portalClient.completeKickAndLogin(pending) { msg ->
+                _state.update { it.copy(busyMessage = msg) }
+            }
+            val wifi = binder.getWifiInfoState()
+            val probe = binder.probeInternet()
+            val portal = res.portalStatus ?: portalClient.fetchStatus()
+            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            _state.update {
+                it.copy(
+                    overallStatus = overall,
+                    busy = false,
+                    busyMessage = "",
+                    wifi = wifi,
+                    internet = probe,
+                    portal = portal,
+                    dnsBlocksQuota = dnsBlocks,
+                    liveSessionSeconds = portal.sessionSeconds,
+                )
+            }
+            showToast(res.message, isError = res.outcome != LoginOutcome.CONNECTED && res.outcome != LoginOutcome.ALREADY_CONNECTED)
+        }
+    }
+
+    fun cancelKick() {
+        _state.update { it.copy(pendingKick = null) }
+        addLog("info", "Diğer cihazın oturumunu sonlandırma iptal edildi.")
+    }
+
+    fun endSession() {
+        scope.launch {
+            _state.update { it.copy(busy = true, busyMessage = "GSB oturumu kapatılıyor…") }
+            val (ok, msg) = portalClient.endSession()
+            val wifi = binder.getWifiInfoState()
+            val probe = binder.probeInternet()
+            val portal = PortalStatus(reachable = true, authenticated = false)
+            val (overall, dnsBlocks) = computeOverallStatus(false, wifi, probe, portal)
+            _state.update {
+                it.copy(
+                    overallStatus = overall,
+                    busy = false,
+                    busyMessage = "",
+                    wifi = wifi,
+                    internet = probe,
+                    portal = portal,
+                    dnsBlocksQuota = dnsBlocks,
+                    liveSessionSeconds = 0,
+                    autoLogoutAtMs = null,
+                )
+            }
+            autoLogoutJob?.cancel()
+            showToast(msg, isError = !ok)
+        }
+    }
+
+    fun scheduleAutoLogout(minutes: Int) {
+        autoLogoutJob?.cancel()
+        if (minutes <= 0) {
+            _state.update { it.copy(autoLogoutAtMs = null) }
+            showToast("Otomatik çıkış zamanlayıcısı iptal edildi.")
+            return
+        }
+        val targetMs = System.currentTimeMillis() + minutes * 60_000L
+        _state.update { it.copy(autoLogoutAtMs = targetMs) }
+        addLog("info", "Otomatik çıkış zamanlayıcısı $minutes dakika sonraya kuruldu.")
+        showToast("$minutes dakika sonra oturum otomatik kapatılacak.")
+        autoLogoutJob = scope.launch {
+            delay(minutes * 60_000L)
+            addLog("info", "Zamanlayıcı doldu, oturum kapatılıyor…")
+            endSession()
+        }
+    }
+
+    fun scanModems() {
+        scope.launch {
+            _state.update { it.copy(radarScanning = true, radarError = "") }
+            val wifi = binder.getWifiInfoState()
+            val out = radarScanner.scan(currentBssid = wifi.bssid, triggerActiveScan = true)
+            _state.update {
+                it.copy(
+                    radarScanning = false,
+                    radarAps = out.aps,
+                    radarError = out.error,
+                    wifi = wifi,
+                )
+            }
+            if (out.ok) {
+                addLog("info", "Modem taraması tamamlandı: ${out.gsbCount} GSB / ${out.aps.size} toplam modem.")
+            } else if (out.error.isNotBlank()) {
+                addLog("warn", out.error)
+            }
+        }
+    }
+
+    fun connectToModem(ap: AccessPointItem) {
+        scope.launch {
+            _state.update { it.copy(busy = true, busyMessage = "${ap.ssid} (${ap.band}) modemine geçiliyor…") }
+            val (ok, msg) = radarScanner.connectToBssid(ap.ssid, ap.bssid)
+            _state.update { it.copy(busy = false, busyMessage = "") }
+            addLog(if (ok) "ok" else "warn", msg)
+            showToast(msg, isError = !ok)
+            if (ok) {
+                delay(1200L)
+                refreshNow(quiet = true)
+                scanModems()
+            }
+        }
+    }
+
+    fun runSpeedTest() {
+        if (_state.value.speedTest.running) return
+        scope.launch {
+            addLog("info", "Kota dostu hız testi başlatıldı (~1.8 MB).")
+            val result = speedTester.run { progress ->
+                _state.update { it.copy(speedTest = progress) }
+            }
+            if (result.error.isNotBlank()) {
+                addLog("warn", result.error)
+                showToast(result.error, isError = true)
+            } else {
+                addLog(
+                    "ok",
+                    "Hız testi: ↓ ${result.downloadMbps ?: "—"} Mbps • ↑ ${result.uploadMbps ?: "—"} Mbps • ${result.pingMs ?: "—"} ms",
+                )
+            }
+        }
+    }
+
+    fun addAccount(label: String, tc: String, password: String): String? {
+        return try {
+            vault.addAccount(label, tc, password, makeActive = true)
+            _state.update { it.copy(accounts = vault.listAccountsSafe()) }
+            addLog("ok", "Yeni GSB hesabı Android Keystore ile şifrelenerek kaydedildi.")
+            showToast("Hesap güvenle kaydedildi.")
+            null
+        } catch (e: Exception) {
+            e.message ?: "Hesap kaydedilemedi."
+        }
+    }
+
+    fun selectAccount(accountId: String) {
+        if (vault.setActiveAccount(accountId)) {
+            _state.update { it.copy(accounts = vault.listAccountsSafe()) }
+            showToast("Aktif hesap değiştirildi.")
+        }
+    }
+
+    fun deleteAccount(accountId: String) {
+        vault.deleteAccount(accountId)
+        _state.update { it.copy(accounts = vault.listAccountsSafe()) }
+        showToast("Hesap silindi.")
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = vault.updateSettings(transform)
+        _state.update { it.copy(settings = next) }
+    }
+
+    fun setTheme(theme: AppTheme) = updateSettings { it.copy(theme = theme) }
+    fun setUiMode(mode: UiMode) = updateSettings { it.copy(uiMode = mode) }
+    fun setOtherDevicePolicy(policy: OtherDevicePolicy) = updateSettings { it.copy(otherDevicePolicy = policy) }
+}
