@@ -79,4 +79,15 @@ python app.py
 
 ---
 
+## Teşekkürler
+
+Bu projenin daha güvenli ve sorunsuz hale gelmesinde değerli katkıları bulunan:
+
+- **[@salihogz](https://github.com/salihogz)** — Sıkı SSL sertifika doğrulaması, hata bildirimi ve güvenlik iyileştirmeleri ([#1](https://github.com/UruxUs/gsb-pulse/pull/1)) için,
+- **[@ibrahim.ky02](https://instagram.com/ibrahim.ky02)** *(Instagram)* — Android sürümündeki sertifika ve kota sorunlarını farklı cihazlarda test edip yakalanmasına yardımcı olduğu için
+
+özel teşekkürler!
+
+---
+
 Umarım işinizi görür! Öneri veya hata bildirimi için Issue / PR açabilirsiniz.
