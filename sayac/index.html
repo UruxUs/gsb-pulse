@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e1318" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>GSB Pulse Sayaç</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <style>
+    :root {
+      --bg: #0e1318;
+      --panel: #161d24;
+      --well: #10161c;
+      --border: #2a3440;
+      --border-hi: #3b4959;
+      --text: #f2efe4;
+      --muted: #98a29f;
+      --olive: #4ea86d;
+      --mint: #34d399;
+      --mint-soft: rgba(52, 211, 153, 0.14);
+      --brass: #d8aa4a;
+      --steel: #6294c0;
+      --crimson: #e85c55;
+      --target: 44px;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      padding:
+        max(14px, env(safe-area-inset-top, 0px))
+        max(14px, env(safe-area-inset-right, 0px))
+        max(28px, env(safe-area-inset-bottom, 0px))
+        max(14px, env(safe-area-inset-left, 0px));
+      background: var(--bg);
+      color: var(--text);
+      overflow-wrap: break-word;
+      line-height: 1.45;
+    }
+
+    .wrap {
+      max-inline-size: 620px;
+      margin-inline: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    header.topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 2px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-inline-size: 0;
+    }
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 1rem;
+      letter-spacing: 0.04em;
+      color: var(--brass);
+      margin: 0;
+      text-wrap: balance;
+    }
+    .brand-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      min-block-size: var(--target);
+      min-inline-size: var(--target);
+      border-radius: 9px;
+      border: 1px solid var(--border-hi);
+      background: var(--panel);
+      color: var(--text);
+      padding: 8px 14px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    button:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    button.primary {
+      background: var(--olive);
+      color: #09120d;
+      border-color: var(--mint);
+    }
+    button.ghost {
+      background: var(--well);
+      font-weight: 600;
+      font-size: 0.82rem;
+      padding: 6px 11px;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .card.accent-mint {
+      border-color: rgba(52, 211, 153, 0.45);
+      border-inline-start: 4px solid var(--mint);
+    }
+    .card.accent-brass {
+      border-inline-start: 4px solid var(--brass);
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .eyebrow {
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .delta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: var(--mint-soft);
+      color: var(--mint);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .delta-pill.neutral {
+      background: var(--well);
+      color: var(--muted);
+      border-color: var(--border);
+    }
+
+    .hero-num {
+      font-family: var(--mono);
+      font-size: clamp(2.4rem, 10vw, 3.3rem);
+      font-weight: 800;
+      line-height: 1.08;
+      margin-block: 6px 4px;
+      color: var(--text);
+    }
+    .hero-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .stat-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .mini-stat {
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+      text-align: center;
+    }
+    .mini-stat .k {
+      font-size: 0.72rem;
+      color: var(--muted);
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .mini-stat .v {
+      font-family: var(--mono);
+      font-size: 1.25rem;
+      font-weight: 800;
+      margin-top: 2px;
+    }
+
+    .sec-title {
+      margin: 0 0 10px;
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: var(--text);
+      text-wrap: balance;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .plat-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .plat-item {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .plat-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+    .plat-head .cnt {
+      font-family: var(--mono);
+      font-weight: 800;
+    }
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--well);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    .rel-card {
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 8px;
+    }
+    .rel-card:first-child { margin-top: 0; }
+    .rel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .rel-tag {
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 0.95rem;
+      color: var(--brass);
+    }
+    .rel-total {
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 0.9rem;
+      color: var(--mint);
+    }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 0;
+      font-size: 0.84rem;
+    }
+    .file-name {
+      color: var(--text);
+      word-break: break-word;
+    }
+    .file-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-weight: 700;
+    }
+    .file-delta {
+      font-size: 0.74rem;
+      color: var(--mint);
+    }
+
+    .install-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #172820;
+      border: 1px solid rgba(52, 211, 153, 0.5);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .install-banner.show { display: flex; }
+    .install-banner p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--text);
+      text-wrap: pretty;
+    }
+
+    .status-note {
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+      padding-top: 2px;
+    }
+    .error-box {
+      background: rgba(232, 92, 85, 0.14);
+      border: 1px solid var(--crimson);
+      color: #ffb8b5;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.84rem;
+      display: none;
+    }
+    .error-box.show { display: block; }
+
+    details.traffic-box summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 0.86rem;
+      color: var(--muted);
+      list-style: none;
+      min-block-size: var(--target);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.traffic-box summary::-webkit-details-marker { display: none; }
+    .token-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .token-row input {
+      flex: 1 1 180px;
+      min-block-size: var(--target);
+      border-radius: 8px;
+      border: 1px solid var(--border-hi);
+      background: var(--well);
+      color: var(--text);
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon-192.png" alt="GSB Pulse" width="34" height="34" />
+        <div>
+          <h1 class="brand-title">GSB PULSE SAYAÇ</h1>
+          <div class="brand-sub" id="repo-sub">UruxUs/gsb-pulse</div>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" id="btn-refresh">Yenile</button>
+      </div>
+    </header>
+
+    <section class="install-banner" id="install-banner" aria-live="polite">
+      <p><strong>Ana Ekrana Ekle:</strong> Uygulama gibi tek dokunuşla aç.</p>
+      <button type="button" class="primary" id="btn-install">Ekle</button>
+    </section>
+
+    <div class="error-box" id="error-box" role="alert"></div>
+
+    <!-- Hero Total Card -->
+    <section class="card accent-mint" aria-label="Toplam İndirme">
+      <div class="hero-top">
+        <span class="eyebrow">Toplam İndirme (Tüm Sürümler)</span>
+        <span class="delta-pill neutral" id="total-delta">İlk ölçüm</span>
+      </div>
+      <div class="hero-num" id="total-downloads">—</div>
+      <div class="hero-meta">
+        <span id="last-updated">Yükleniyor…</span>
+        <button type="button" class="ghost" id="btn-reset-base">Farkı Sıfırla</button>
+      </div>
+    </section>
+
+    <!-- Repo Engagement Quick Row -->
+    <section class="stat-row" aria-label="Depo İstatistikleri">
+      <div class="mini-stat">
+        <div class="k">Star</div>
+        <div class="v" id="stat-stars" style="color:var(--brass)">—</div>
+      </div>
+      <div class="mini-stat">
+        <div class="k">Fork</div>
+        <div class="v" id="stat-forks" style="color:var(--steel)">—</div>
+      </div>
+      <div class="mini-stat">
+        <div class="k">Son Sürüm</div>
+        <div class="v" id="stat-latest" style="color:var(--mint)">—</div>
+      </div>
+    </section>
+
+    <!-- Platform Breakdown -->
+    <section class="card accent-brass" aria-label="Platform Dağılımı">
+      <h2 class="sec-title">Platformlara Göre İndirme</h2>
+      <div class="plat-list" id="plat-list"></div>
+    </section>
+
+    <!-- Per-Release Breakdown -->
+    <section class="card" aria-label="Sürüm Listesi">
+      <h2 class="sec-title">
+        <span>Sürüm &amp; Dosya Detayları</span>
+        <span class="brand-sub" id="rel-count"></span>
+      </h2>
+      <div id="release-list"></div>
+    </section>
+
+    <!-- Optional Token Traffic Accordion (100% Optional, Collapsed by Default) -->
+    <section class="card">
+      <details class="traffic-box" id="traffic-details">
+        <summary>
+          <span>14 Günlük Ziyaret / Klon (İsteğe Bağlı Token)</span>
+          <span>▾</span>
+        </summary>
+        <p style="font-size:0.8rem;color:var(--muted);margin:6px 0 0;">
+          İndirme sayıları için hiçbir şeye gerek yoktur. Sadece 14 günlük GitHub sayfa görüntüleme ve klon sayılarını da görmek istersen yalnızca telefonunda saklanan salt-okunur GitHub tokenı girebilirsin.
+        </p>
+        <div class="token-row">
+          <input type="password" id="gh-token-input" placeholder="github_pat_... (isteğe bağlı)" autocomplete="off" />
+          <button type="button" class="primary" id="btn-save-token">Kaydet</button>
+          <button type="button" class="ghost" id="btn-clear-token">Sil</button>
+        </div>
+        <div id="traffic-result" style="margin-top:10px;font-size:0.84rem;font-family:var(--mono);color:var(--mint);"></div>
+      </details>
+    </section>
+
+    <div class="status-note">
+      Kurulum gerektirmez • Yalnızca github.com API verisini okur • Chrome'dan "Ana Ekrana Ekle" ile simge oluşturabilirsin.
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const OWNER = "UruxUs";
+      const REPO = "gsb-pulse";
+      const API_BASE = `https://api.github.com/repos/${OWNER}/${REPO}`;
+      const STORAGE_SNAP = "gsb_sayac_baseline_v1";
+      const STORAGE_CACHE = "gsb_sayac_cache_v1";
+      const STORAGE_TOKEN = "gsb_sayac_pat_v1";
+
+      const $ = (s) => document.querySelector(s);
+      let deferredInstallPrompt = null;
+
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        $("#install-banner").classList.add("show");
+      });
+
+      $("#btn-install").addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        $("#install-banner").classList.remove("show");
+      });
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      }
+
+      function classifyPlatform(filename) {
+        const low = (filename || "").toLowerCase();
+        if (low.endsWith(".apk")) return "android";
+        if (low.endsWith(".exe")) return "windows";
+        if (low.endsWith(".deb") || low.includes("linux")) return "linux";
+        return "other";
+      }
+
+      function formatTime(isoOrMs) {
+        try {
+          return new Intl.DateTimeFormat("tr-TR", {
+            dateStyle: "short",
+            timeStyle: "medium",
+          }).format(new Date(isoOrMs));
+        } catch (_) {
+          return "az önce";
+        }
+      }
+
+      function loadJson(key, fallback) {
+        try {
+          const raw = localStorage.getItem(key);
+          return raw ? JSON.parse(raw) : fallback;
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      function saveJson(key, val) {
+        try {
+          localStorage.setItem(key, JSON.stringify(val));
+        } catch (_) {}
+      }
+
+      function showError(msg) {
+        const box = $("#error-box");
+        if (!msg) {
+          box.classList.remove("show");
+          box.textContent = "";
+          return;
+        }
+        box.textContent = msg;
+        box.classList.add("show");
+      }
+
+      let lastRenderedData = null;
+
+      function renderData(data, fromCache = false) {
+        lastRenderedData = data;
+        const { repo, releases, fetchedAt } = data;
+        const baseline = loadJson(STORAGE_SNAP, null);
+
+        let total = 0;
+        const platTotals = { android: 0, windows: 0, linux: 0, other: 0 };
+
+        for (const rel of releases) {
+          for (const asset of rel.assets || []) {
+            const cnt = Number(asset.download_count || 0);
+            total += cnt;
+            platTotals[classifyPlatform(asset.name)] += cnt;
+          }
+        }
+
+        // First run automatically saves baseline so next open shows exact "+X yeni"!
+        if (!baseline) {
+          const filesMap = {};
+          for (const rel of releases) {
+            for (const a of rel.assets || []) {
+              filesMap[`${rel.tag_name}/${a.name}`] = Number(a.download_count || 0);
+            }
+          }
+          saveJson(STORAGE_SNAP, { total, files: filesMap, savedAt: fetchedAt });
+        }
+
+        const curBaseline = loadJson(STORAGE_SNAP, { total, files: {} });
+        const diff = total - Number(curBaseline.total || 0);
+
+        $("#total-downloads").textContent = total.toLocaleString("tr-TR");
+        const deltaEl = $("#total-delta");
+        if (diff > 0) {
+          deltaEl.textContent = `+${diff.toLocaleString("tr-TR")} yeni`;
+          deltaEl.classList.remove("neutral");
+        } else {
+          deltaEl.textContent = "Değişiklik yok";
+          deltaEl.classList.add("neutral");
+        }
+
+        $("#last-updated").textContent = `${fromCache ? "Önbellekten • " : "Canlı • "}${formatTime(fetchedAt)}`;
+        $("#stat-stars").textContent = Number(repo.stargazers_count || 0).toLocaleString("tr-TR");
+        $("#stat-forks").textContent = Number(repo.forks_count || 0).toLocaleString("tr-TR");
+        $("#stat-latest").textContent = (releases[0] && releases[0].tag_name) || "—";
+        $("#rel-count").textContent = `${releases.length} sürüm`;
+
+        // Platform bars
+        const platList = $("#plat-list");
+        platList.replaceChildren();
+        const platDefs = [
+          { key: "android", label: "Android (.apk)", color: "var(--mint)" },
+          { key: "windows", label: "Windows (.exe Setup + Portable)", color: "var(--steel)" },
+          { key: "linux", label: "Linux (.deb + Binary)", color: "var(--brass)" },
+        ];
+        const maxPlat = Math.max(1, platTotals.android, platTotals.windows, platTotals.linux);
+        for (const p of platDefs) {
+          const cnt = platTotals[p.key];
+          const pct = total > 0 ? Math.round((cnt / total) * 100) : 0;
+          const barW = Math.round((cnt / maxPlat) * 100);
+
+          const item = document.createElement("div");
+          item.className = "plat-item";
+
+          const head = document.createElement("div");
+          head.className = "plat-head";
+          const lbl = document.createElement("span");
+          lbl.textContent = p.label;
+          const val = document.createElement("span");
+          val.className = "cnt";
+          val.style.color = p.color;
+          val.textContent = `${cnt.toLocaleString("tr-TR")} (%${pct})`;
+          head.append(lbl, val);
+
+          const track = document.createElement("div");
+          track.className = "bar-track";
+          const fill = document.createElement("div");
+          fill.className = "bar-fill";
+          fill.style.width = `${barW}%`;
+          fill.style.background = p.color;
+          track.appendChild(fill);
+
+          item.append(head, track);
+          platList.appendChild(item);
+        }
+
+        // Release cards
+        const relList = $("#release-list");
+        relList.replaceChildren();
+        for (const rel of releases) {
+          const card = document.createElement("div");
+          card.className = "rel-card";
+
+          const assets = rel.assets || [];
+          const relSum = assets.reduce((s, a) => s + Number(a.download_count || 0), 0);
+
+          const rHead = document.createElement("div");
+          rHead.className = "rel-head";
+          const rTag = document.createElement("span");
+          rTag.className = "rel-tag";
+          rTag.textContent = rel.tag_name + (rel === releases[0] ? " (Güncel)" : "");
+          const rTot = document.createElement("span");
+          rTot.className = "rel-total";
+          rTot.textContent = `${relSum.toLocaleString("tr-TR")} indirme`;
+          rHead.append(rTag, rTot);
+          card.appendChild(rHead);
+
+          for (const asset of assets) {
+            const cnt = Number(asset.download_count || 0);
+            const prevCnt = Number((curBaseline.files || {})[`${rel.tag_name}/${asset.name}`] ?? cnt);
+            const fDiff = cnt - prevCnt;
+
+            const row = document.createElement("div");
+            row.className = "file-row";
+            const nm = document.createElement("span");
+            nm.className = "file-name";
+            nm.textContent = asset.name;
+
+            const right = document.createElement("span");
+            right.className = "file-right";
+            if (fDiff > 0) {
+              const dSpan = document.createElement("span");
+              dSpan.className = "file-delta";
+              dSpan.textContent = `+${fDiff}`;
+              right.appendChild(dSpan);
+            }
+            const cSpan = document.createElement("span");
+            cSpan.textContent = cnt.toLocaleString("tr-TR");
+            right.appendChild(cSpan);
+
+            row.append(nm, right);
+            card.appendChild(row);
+          }
+          relList.appendChild(card);
+        }
+      }
+
+      async function fetchTrafficIfToken() {
+        const token = (localStorage.getItem(STORAGE_TOKEN) || "").trim();
+        const box = $("#traffic-result");
+        if (!token) {
+          box.textContent = "";
+          return;
+        }
+        try {
+          const hdr = { Authorization: `token ${token}`, Accept: "application/vnd.github+json" };
+          const [vResp, cResp] = await Promise.all([
+            fetch(`${API_BASE}/traffic/views`, { headers: hdr }),
+            fetch(`${API_BASE}/traffic/clones`, { headers: hdr }),
+          ]);
+          if (!vResp.ok) {
+            box.style.color = "var(--crimson)";
+            box.textContent = `Trafik okunamadı (HTTP ${vResp.status} — token yetkisi eksik olabilir).`;
+            return;
+          }
+          const vj = await vResp.json();
+          const cj = cResp.ok ? await cResp.json() : {};
+          box.style.color = "var(--mint)";
+          box.textContent =
+            `14 Gün Ziyaret: ${vj.count ?? 0} görüntüleme (${vj.uniques ?? 0} tekil) • ` +
+            `Klon: ${cj.count ?? 0} (${cj.uniques ?? 0} tekil)`;
+        } catch (_) {
+          box.style.color = "var(--crimson)";
+          box.textContent = "Trafik bilgisi alınırken ağ hatası oluştu.";
+        }
+      }
+
+      async function refreshStats() {
+        const btn = $("#btn-refresh");
+        btn.disabled = true;
+        btn.textContent = "Bakılıyor…";
+        showError("");
+
+        const token = (localStorage.getItem(STORAGE_TOKEN) || "").trim();
+        const hdr = { Accept: "application/vnd.github+json" };
+        if (token) hdr.Authorization = `token ${token}`;
+
+        try {
+          const [repoRes, relRes] = await Promise.all([
+            fetch(API_BASE, { headers: hdr }),
+            fetch(`${API_BASE}/releases?per_page=30`, { headers: hdr }),
+          ]);
+
+          if (repoRes.status === 403 || relRes.status === 403) {
+            throw new Error("GitHub saatlik API sınırına ulaşıldı. Biraz sonra tekrar deneyin.");
+          }
+          if (!repoRes.ok || !relRes.ok) {
+            throw new Error(`GitHub yanıt vermedi (HTTP ${relRes.status || repoRes.status}).`);
+          }
+
+          const [repo, releases] = await Promise.all([repoRes.json(), relRes.json()]);
+          const payload = { repo, releases, fetchedAt: Date.now() };
+          saveJson(STORAGE_CACHE, payload);
+          renderData(payload, false);
+          await fetchTrafficIfToken();
+        } catch (err) {
+          const cached = loadJson(STORAGE_CACHE, null);
+          if (cached) {
+            renderData(cached, true);
+            showError(`${err.message} Son kaydedilen veriler gösteriliyor.`);
+          } else {
+            showError(err.message || "Veriler alınamadı.");
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Yenile";
+        }
+      }
+
+      $("#btn-refresh").addEventListener("click", refreshStats);
+
+      $("#btn-reset-base").addEventListener("click", () => {
+        if (!lastRenderedData) return;
+        let total = 0;
+        const filesMap = {};
+        for (const rel of lastRenderedData.releases) {
+          for (const a of rel.assets || []) {
+            const cnt = Number(a.download_count || 0);
+            total += cnt;
+            filesMap[`${rel.tag_name}/${a.name}`] = cnt;
+          }
+        }
+        saveJson(STORAGE_SNAP, { total, files: filesMap, savedAt: Date.now() });
+        renderData(lastRenderedData, false);
+      });
+
+      const tokInput = $("#gh-token-input");
+      tokInput.value = localStorage.getItem(STORAGE_TOKEN) || "";
+      $("#btn-save-token").addEventListener("click", () => {
+        localStorage.setItem(STORAGE_TOKEN, tokInput.value.trim());
+        refreshStats();
+      });
+      $("#btn-clear-token").addEventListener("click", () => {
+        localStorage.removeItem(STORAGE_TOKEN);
+        tokInput.value = "";
+        $("#traffic-result").textContent = "";
+      });
+
+      const initialCache = loadJson(STORAGE_CACHE, null);
+      if (initialCache) renderData(initialCache, true);
+      refreshStats();
+    })();
+  </script>
+</body>
+</html>
