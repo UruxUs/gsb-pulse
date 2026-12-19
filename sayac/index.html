@@ -55,7 +55,9 @@
     }
 
     .wrap {
+      inline-size: 100%;
       max-inline-size: 620px;
+      min-inline-size: 0;
       margin-inline: auto;
       display: flex;
       flex-direction: column;
@@ -66,6 +68,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 10px;
       padding: 6px 2px;
     }
@@ -75,7 +78,9 @@
       align-items: center;
       gap: 10px;
       min-inline-size: 0;
+      flex: 1 1 auto;
     }
+    .brand > div { min-inline-size: 0; }
     .brand img {
       width: 34px;
       height: 34px;
@@ -135,7 +140,8 @@
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 16px;
+      padding: 15px;
+      min-inline-size: 0;
     }
     .card.accent-mint {
       border-color: rgba(52, 211, 153, 0.45);
@@ -199,27 +205,29 @@
 
     .stat-row {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 8px;
     }
     .mini-stat {
       background: var(--well);
       border: 1px solid var(--border);
       border-radius: 9px;
-      padding: 10px;
+      padding: 10px 6px;
       text-align: center;
+      min-inline-size: 0;
     }
     .mini-stat .k {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       color: var(--muted);
       font-weight: 700;
       text-transform: uppercase;
     }
     .mini-stat .v {
       font-family: var(--mono);
-      font-size: 1.25rem;
+      font-size: 1.15rem;
       font-weight: 800;
       margin-top: 2px;
+      overflow-wrap: break-word;
     }
 
     .sec-title {
@@ -247,9 +255,13 @@
     .plat-head {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px;
       font-size: 0.86rem;
       font-weight: 600;
     }
+    .plat-head > span { min-inline-size: 0; }
     .plat-head .cnt {
       font-family: var(--mono);
       font-weight: 800;
@@ -273,13 +285,15 @@
       border-radius: 10px;
       padding: 12px;
       margin-top: 8px;
+      min-inline-size: 0;
     }
     .rel-card:first-child { margin-top: 0; }
     .rel-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
       margin-bottom: 8px;
       padding-bottom: 6px;
       border-bottom: 1px solid var(--border);
@@ -287,13 +301,13 @@
     .rel-tag {
       font-family: var(--mono);
       font-weight: 800;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       color: var(--brass);
     }
     .rel-total {
       font-family: var(--mono);
       font-weight: 800;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       color: var(--mint);
     }
 
@@ -303,11 +317,12 @@
       justify-content: space-between;
       gap: 8px;
       padding: 5px 0;
-      font-size: 0.84rem;
+      font-size: 0.82rem;
     }
     .file-name {
       color: var(--text);
-      word-break: break-word;
+      min-inline-size: 0;
+      overflow-wrap: break-word;
     }
     .file-right {
       display: flex;
