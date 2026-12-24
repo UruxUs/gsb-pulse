@@ -94,7 +94,12 @@ object QuotaNotificationHelper {
             st.yieldedToOtherDevice -> "Oturum başka cihazda aktif — geçmek için 'Bağlan'a dokunun."
             primary != null -> {
                 val daily = primary.dailyBudgetMb?.let { " • ~${formatQuotaGb(it)}/gün" }.orEmpty()
-                "Kalan Kota: ${formatQuotaGb(primary.remainingMb)} / ${formatQuotaGb(primary.totalMb)}$daily"
+                val socialSuffix = if (st.portal.socialPackage?.let { it.totalMb > 0.0 && it.remainingMb <= 1.0 } == true) {
+                    " • Sosyal Bitti"
+                } else {
+                    ""
+                }
+                "Kalan Kota: ${formatQuotaGb(primary.remainingMb)} / ${formatQuotaGb(primary.totalMb)}$daily$socialSuffix"
             }
             st.overallStatus == OverallStatus.DNS_BLOCKED -> "İnternet aktif ancak Özel DNS kota bilgisini gizliyor."
             st.vpnBlocksQuota -> "İnternet aktif ancak VPN/WARP kotayı gizliyor."

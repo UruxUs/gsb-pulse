@@ -50,7 +50,8 @@ jobs:
 
       - name: Package .deb installer (Ubuntu / Debian / Mint / Pardus)
         run: |
-          PKG="build-deb/gsb-pulse_2.1.3_amd64"
+          DEB_VER=$(python3 -c 'from core.monitor import APP_VERSION; print(APP_VERSION.replace("-", "~"))')
+          PKG="build-deb/gsb-pulse_${DEB_VER}_amd64"
           mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
           cp dist/GSB-Pulse-Linux-x86_64 "$PKG/usr/bin/gsb-pulse"
           chmod 0755 "$PKG/usr/bin/gsb-pulse"
@@ -58,9 +59,11 @@ jobs:
 
           python3 -c '
           import pathlib
-          pkg = pathlib.Path("build-deb/gsb-pulse_2.1.3_amd64")
+          from core.monitor import APP_VERSION
+          deb_ver = APP_VERSION.replace("-", "~")
+          pkg = pathlib.Path(f"build-deb/gsb-pulse_{deb_ver}_amd64")
           (pkg / "DEBIAN/control").write_text(
-              "Package: gsb-pulse\nVersion: 2.1.3\nSection: net\nPriority: optional\n"
+              f"Package: gsb-pulse\nVersion: {deb_ver}\nSection: net\nPriority: optional\n"
               "Architecture: amd64\nMaintainer: UruxUs <UruxUs@users.noreply.github.com>\n"
               "Recommends: network-manager\n"
               "Description: KYK / GSB Wi-Fi otomatik baglanti, canli kota ve ag paneli\n"
@@ -116,7 +119,8 @@ jobs:
               payload = json.loads(r.read().decode("utf-8"))
               assert payload["ok"] is True
               assert payload["result"]["contract_version"] == "2.0"
-              assert payload["result"]["app_version"] == "2.1.3"
+              from core.monitor import APP_VERSION
+              assert payload["result"]["app_version"] == APP_VERSION
           print("LINUX_E2E_SMOKE_TEST_PASSED")
           '
           kill -TERM $PID
@@ -130,14 +134,3 @@ jobs:
             dist/GSB-Pulse-Linux-x86_64
             dist/GSB-Pulse-Linux-amd64.deb
           retention-days: 14
-
-      - name: Attach Linux binaries directly to Release v2.1.3 (cloud-to-cloud)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view v2.1.3 >/dev/null 2>&1; then
-            gh release upload v2.1.3 \
-              dist/GSB-Pulse-Linux-x86_64 \
-              dist/GSB-Pulse-Linux-amd64.deb \
-              --clobber
-          fi

@@ -4,10 +4,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import com.gsbpulse.android.data.InternetProbe
 import com.gsbpulse.android.data.WifiInfoState
+import com.gsbpulse.android.radar.WifiRadarScanner
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -80,10 +82,26 @@ class WifiNetworkBinder(private val context: Context) {
         val dnsServers = linkProps?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
         val vpnActive = isVpnActive()
 
-        val info = try {
+        val wifiCaps = wifiNet?.let { connectivityManager.getNetworkCapabilities(it) }
+        val transportWifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            wifiCaps?.transportInfo as? WifiInfo
+        } else {
+            null
+        }
+        val legacyInfo = try {
             wifiManager.connectionInfo
         } catch (_: SecurityException) {
             null
+        }
+        // Prefer the WifiInfo that actually exposes the SSID (Android 12+ may redact one of them).
+        fun hasUsableSsid(w: WifiInfo?): Boolean {
+            val s = w?.ssid?.trim()?.removeSurrounding("\"").orEmpty()
+            return s.isNotBlank() && s != "<unknown ssid>" && s != "0x"
+        }
+        val info = when {
+            hasUsableSsid(legacyInfo) -> legacyInfo
+            hasUsableSsid(transportWifiInfo) -> transportWifiInfo
+            else -> legacyInfo ?: transportWifiInfo
         }
 
         val rawSsid = info?.ssid?.trim()?.removeSurrounding("\"") ?: ""
@@ -94,8 +112,8 @@ class WifiNetworkBinder(private val context: Context) {
         val speed = info?.linkSpeed ?: 0
 
         val connected = wifiNet != null || (info != null && info.networkId != -1)
-        val signalPct = if (connected && rssi > -120) {
-            WifiManager.calculateSignalLevel(rssi, 101).coerceIn(0, 100)
+        val signalPct = if (connected) {
+            WifiRadarScanner.rssiToPercent(rssi)
         } else {
             0
         }

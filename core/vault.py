@@ -213,7 +213,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "start_with_windows": False,        # HKCU Run autostart
     "start_minimized": False,           # Start directly in tray
     "check_interval_sec": 20,           # Auto-Pilot connectivity check interval
-    "quota_poll_sec": 300,              # GSB updates quota every 5 min
+    "quota_poll_sec": 180,              # Periodic lightweight quota sync (3 min)
     "aggressive_retries": 6,            # Fast fail-fast retries during evening congestion
     "peak_hour_mode": True,             # Adaptive timeouts + direct POST fallback + pre-warm
     "last_custom_dns_preset": "cloudflare",  # Remembered fast DNS for 1-click ON/OFF toggle
@@ -221,6 +221,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ui_mode": "advanced",              # "simple" | "advanced"
     "low_quota_warn_gb": 2.0,           # Low-quota threshold in GB
     "verify_ssl": True,                 # Try verified HTTPS first, fallback if captive portal intercepts
+    "auto_check_updates": True,         # Read-only static version.json check once on startup (no telemetry)
     "notifications": True,
 }
 

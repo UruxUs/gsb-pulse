@@ -50,6 +50,19 @@ object GsbPortalParser {
         "tek kullanımlık şifre",
     )
 
+    private val SURVEY_PHRASES = listOf(
+        "anketi tamamla",
+        "ankete katıl",
+        "ankete katil",
+        "memnuniyet anketi",
+        "değerlendirme anketi",
+        "degerlendirme anketi",
+        "zorunlu anket",
+        "anket formu",
+        "soruları yanıtla",
+        "sorulari yanitla",
+    )
+
     val INVALID_CRED_MARKERS = listOf(
         "kullanıcı adı veya şifre hatalı",
         "kullanici adi veya sifre hatali",
@@ -230,6 +243,32 @@ object GsbPortalParser {
         val noScripts = SCRIPT_TAG_RE.replace(low, " ")
         val cleaned = HEAD_TAG_RE.replace(noScripts, " ")
         return CAPTCHA_MARKERS.any { it in cleaned }
+    }
+
+    /**
+     * Detects mandatory GSB survey interstitials without false positives on authenticated
+     * index.html announcements (e.g., myinfoDuyuru mentioning "anket").
+     */
+    fun pageHasSurvey(pageHtml: String, location: String = ""): Boolean {
+        if (pageHtml.isBlank() && location.isBlank()) return false
+        val lowRaw = pageHtml.lowercase(Locale.ROOT)
+        if (pageHasLoginForm(pageHtml) || looksLikeMaxDevice(pageHtml, location) || pageHasCaptcha(pageHtml)) {
+            return false
+        }
+        if ("mainpanel:kota" in lowRaw || "servisupdateform" in lowRaw) {
+            return false
+        }
+        if (location.isNotBlank()) {
+            val path = runCatching { URI(location).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+            if ("anket" in path || "survey" in path) {
+                return true
+            }
+        }
+        val noScripts = SCRIPT_TAG_RE.replace(lowRaw, " ")
+        val cleaned = HEAD_TAG_RE.replace(noScripts, " ").replace("\u0307", "")
+        if ("<form" !in cleaned) return false
+        if (SURVEY_PHRASES.any { it in cleaned }) return true
+        return "anket" in cleaned && listOf("gönder", "gonder", "kaydet", "tamamla", "oyla", "devam").any { it in cleaned }
     }
 
     fun looksLikeMaxDevice(pageHtml: String, location: String = ""): Boolean {

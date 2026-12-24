@@ -198,6 +198,13 @@ class GsbPortalClient(
                 return@withContext PortalStatus(reachable = true, authenticated = false, error = "HTTP ${resp.code}")
             }
             val parsed = GsbPortalParser.parseIndexPage(resp.body)
+            if (!parsed.authenticated && GsbPortalParser.pageHasSurvey(resp.body, resp.finalUrl)) {
+                return@withContext PortalStatus(
+                    reachable = true,
+                    authenticated = false,
+                    error = "SURVEY_REQUIRED:GSB portalı zorunlu anket doldurmanızı istiyor.",
+                )
+            }
             if (parsed.authenticated && parsed.packages.isEmpty()) {
                 // Some dorm nodes render index shell before quota rows populate; retry once cleanly
                 delay(650L)
@@ -554,6 +561,14 @@ class GsbPortalClient(
                     )
                 }
 
+                if (GsbPortalParser.pageHasSurvey(body, targetUrl.ifBlank { finalUrl })) {
+                    return@withContext LoginResult(
+                        outcome = LoginOutcome.SURVEY_REQUIRED,
+                        message = "GSB portalı giriş öncesi zorunlu anket doldurmanızı istiyor. Tarayıcıda açıp tamamladıktan sonra tekrar deneyin.",
+                        attempts = attempt,
+                    )
+                }
+
                 val verifyReq = baseHeaders(Request.Builder().url(GsbPortalParser.INDEX_URL)).get().build()
                 val verifyResp = executeSafe(jar, verifyReq, 5L, 5L, followRedirects = true, allowInsecureSsl = allowInsecureSsl)
                 var parsedVerify = GsbPortalParser.parseIndexPage(verifyResp.body)
@@ -578,6 +593,13 @@ class GsbPortalClient(
                         attempts = attempt,
                         kickedOtherDevice = kickedAlready,
                         portalStatus = parsedVerify,
+                    )
+                }
+                if (GsbPortalParser.pageHasSurvey(verifyResp.body, verifyResp.finalUrl)) {
+                    return@withContext LoginResult(
+                        outcome = LoginOutcome.SURVEY_REQUIRED,
+                        message = "GSB portalı giriş öncesi zorunlu anket doldurmanızı istiyor. Tarayıcıda açıp tamamladıktan sonra tekrar deneyin.",
+                        attempts = attempt,
                     )
                 }
             } catch (sslErr: SSLException) {

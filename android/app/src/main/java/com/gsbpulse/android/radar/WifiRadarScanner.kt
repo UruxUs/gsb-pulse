@@ -2,35 +2,50 @@ package com.gsbpulse.android.radar
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.MacAddress
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
-import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import com.gsbpulse.android.data.AccessPointItem
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
-import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Android Wi-Fi 5 GHz / 2.4 GHz Access Point Radar Scanner & Direct BSSID Connector.
+ * Android Wi-Fi 5 GHz / 2.4 GHz Access Point Radar Scanner & Full-Internet Suggestion Connector.
+ *
+ * Uses WifiNetworkSuggestion (API 29+) WITHOUT removeCapability(NET_CAPABILITY_INTERNET)
+ * so Android never traps the user in a no-internet "GSB-PULSE ile bağlandı" peer-to-peer session.
  */
 class WifiRadarScanner(private val context: Context) {
 
     private val wifiManager =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-    private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    private var activeBssidCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastSuggestion: Any? = null
+
+    data class ConnectOutcome(
+        val ok: Boolean,
+        val message: String,
+        val openWifiPanel: Boolean = false,
+    )
+
+    companion object {
+        fun rssiToPercent(rssi: Int): Int {
+            if (rssi <= -120) return 0
+            return ((rssi + 100) * 100 / 50).coerceIn(0, 100)
+        }
+
+        fun frequencyToChannel(freq: Int): Int = when {
+            freq == 2484 -> 14
+            freq in 2412..2472 -> (freq - 2407) / 5
+            freq in 5170..5885 -> (freq - 5000) / 5
+            freq in 5955..7115 -> (freq - 5950) / 5
+            else -> 0
+        }
+    }
 
     data class ScanOutput(
         val ok: Boolean,
@@ -56,7 +71,7 @@ class WifiRadarScanner(private val context: Context) {
                 val bssid = sr.BSSID?.lowercase()?.trim().orEmpty()
                 if (bssid.isBlank()) return@mapNotNull null
                 val ssid = extractSsid(sr)
-                val sig = WifiManager.calculateSignalLevel(sr.level, 101).coerceIn(0, 100)
+                val sig = rssiToPercent(sr.level)
                 val freq = sr.frequency
                 val is5g = freq >= 4900
                 val band = when {
@@ -121,63 +136,61 @@ class WifiRadarScanner(private val context: Context) {
     }
 
     /**
-     * Request direct connection to a specific BSSID on Android 10+ via WifiNetworkSpecifier.
-     * Android shows a lightweight native bottom sheet asking user to confirm switching AP.
+     * Request switching to a GSB access point using WifiNetworkSuggestion (API 29+) with full
+     * internet routing intact. For non-GSB / password-protected networks or Android 8-9, opens
+     * the native Android Wi-Fi panel cleanly so the user gets full normal internet connectivity.
      */
-    suspend fun connectToBssid(ssid: String, bssid: String): Pair<Boolean, String> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return false to "Doğrudan BSSID kilidi Android 10 ve üzeri cihazlarda desteklenir."
+    fun connectToBssid(ssid: String, bssid: String, isGsb: Boolean = true): ConnectOutcome {
+        if (!isGsb || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return ConnectOutcome(
+                ok = true,
+                message = "Tam internet bağlantısı için Android Wi-Fi paneli açılıyor — '$ssid' ağını oradan seçin.",
+                openWifiPanel = true,
+            )
         }
         val mac = runCatching { MacAddress.fromString(bssid) }.getOrNull()
-            ?: return false to "Geçersiz modem MAC (BSSID) adresi."
+            ?: return ConnectOutcome(ok = false, message = "Geçersiz modem MAC (BSSID) adresi.")
 
-        val specifier = WifiNetworkSpecifier.Builder()
-            .setSsid(ssid)
-            .setBssid(mac)
-            .build()
+        return try {
+            val suggestion = WifiNetworkSuggestion.Builder()
+                .setSsid(ssid)
+                .setBssid(mac)
+                .build()
 
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(specifier)
-            .build()
-
-        // Release previous specifier callback and unbind process before switching
-        activeBssidCallback?.let { prev ->
-            runCatching { connectivityManager.unregisterNetworkCallback(prev) }
-            activeBssidCallback = null
-        }
-        runCatching { connectivityManager.bindProcessToNetwork(null) }
-
-        val result = withTimeoutOrNull(18_000L) {
-            suspendCancellableCoroutine { cont ->
-                val cb = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
-                        runCatching { connectivityManager.bindProcessToNetwork(network) }
-                        if (cont.isActive) cont.resume(true to "$ssid ($bssid) modemine bağlanıldı!")
-                    }
-
-                    override fun onLost(network: Network) {
-                        runCatching { connectivityManager.bindProcessToNetwork(null) }
-                    }
-
-                    override fun onUnavailable() {
-                        runCatching { connectivityManager.bindProcessToNetwork(null) }
-                        if (cont.isActive) cont.resume(false to "Modem geçişi iptal edildi veya modem yanıt vermedi.")
-                    }
-                }
-                activeBssidCallback = cb
-                try {
-                    connectivityManager.requestNetwork(request, cb)
-                } catch (e: Exception) {
-                    if (cont.isActive) cont.resume(false to "Modem isteği başarısız: ${e.message}")
-                }
-                cont.invokeOnCancellation {
-                    runCatching { connectivityManager.unregisterNetworkCallback(cb) }
-                }
+            (lastSuggestion as? WifiNetworkSuggestion)?.let { prev ->
+                runCatching { wifiManager.removeNetworkSuggestions(listOf(prev)) }
             }
+
+            val status = wifiManager.addNetworkSuggestions(listOf(suggestion))
+            if (status == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS ||
+                status == WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE
+            ) {
+                lastSuggestion = suggestion
+                ConnectOutcome(
+                    ok = true,
+                    message = "Android'e $ssid ($bssid) önerisi eklendi (tam internetli). Birkaç saniye içinde geçmezse Wi-Fi panelinden seçebilirsiniz.",
+                    openWifiPanel = false,
+                )
+            } else {
+                ConnectOutcome(
+                    ok = false,
+                    message = "Android otomatik modem önerisini kabul etmedi — Wi-Fi panelinden seçebilirsiniz.",
+                    openWifiPanel = true,
+                )
+            }
+        } catch (_: SecurityException) {
+            ConnectOutcome(
+                ok = false,
+                message = "Modem önerisi için izin gerekiyor — Wi-Fi paneli açılıyor.",
+                openWifiPanel = true,
+            )
+        } catch (e: Exception) {
+            ConnectOutcome(
+                ok = false,
+                message = "Modem önerisi eklenemedi (${e::class.java.simpleName}) — Wi-Fi panelinden seçebilirsiniz.",
+                openWifiPanel = true,
+            )
         }
-        return result ?: (false to "Modem geçiş isteği zaman aşımına uğradı.")
     }
 
     @Suppress("DEPRECATION")
@@ -200,14 +213,6 @@ class WifiRadarScanner(private val context: Context) {
             }
         }
         return if (sr.frequency >= 4900) "802.11ac" else "802.11n"
-    }
-
-    private fun frequencyToChannel(freq: Int): Int = when {
-        freq == 2484 -> 14
-        freq in 2412..2472 -> (freq - 2407) / 5
-        freq in 5170..5885 -> (freq - 5000) / 5
-        freq in 5955..7115 -> (freq - 5950) / 5
-        else -> 0
     }
 
     private fun deterministicRadarCoords(bssid: String, signalPct: Int): Pair<Float, Float> {

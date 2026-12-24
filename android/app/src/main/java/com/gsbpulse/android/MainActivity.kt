@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                 GsbPulseRoot(
                     engine = engine,
                     onOpenDnsSettings = { openPrivateDnsSettings() },
+                    onOpenWifiPanel = { runOnUiThread { openWifiPanel() } },
                     onOpenPortalBrowser = { openUrlInBrowser(GsbPortalParser.LOGIN_PAGE_URL) },
                     onOpenExternalUrl = { url -> openUrlInBrowser(url) },
                 )
@@ -108,6 +109,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openWifiPanel() {
+        val intents = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            }
+            add(Intent(Settings.ACTION_WIFI_SETTINGS))
+            add(Intent(Settings.ACTION_SETTINGS))
+        }
+        for (i in intents) {
+            if (runCatching { startActivity(i) }.isSuccess) return
+        }
+    }
+
     private fun openUrlInBrowser(url: String) {
         if (!url.startsWith("https://")) return
         runCatching {
@@ -122,6 +136,7 @@ private data class NavTab(val label: String, val icon: ImageVector)
 private fun GsbPulseRoot(
     engine: com.gsbpulse.android.engine.PulseEngine,
     onOpenDnsSettings: () -> Unit,
+    onOpenWifiPanel: () -> Unit,
     onOpenPortalBrowser: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -279,6 +294,54 @@ private fun GsbPulseRoot(
                     }
                 }
                 HorizontalDivider(color = c.border)
+                if (state.updateCheck.hasUpdate && state.updateCheck.releaseUrl.isNotBlank() && !state.updateBannerDismissed) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.oliveSoft)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                "Yeni Android sürümü: ${state.updateCheck.latestVersion}",
+                                color = c.text1,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "İndirmek için GitHub Releases açılır.",
+                                color = c.text2,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "İndir",
+                                color = c.primaryButtonFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c.olive)
+                                    .clickable { onOpenExternalUrl(state.updateCheck.releaseUrl) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "×",
+                                color = c.text2,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable { engine.dismissUpdateBanner() }
+                                    .padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = c.border)
+                }
             }
         },
         bottomBar = {
@@ -385,7 +448,8 @@ private fun GsbPulseRoot(
                         hasLocationPermission = hasLocationPerm,
                         onRequestLocationPermission = { requestWifiPermissions() },
                         onScan = { engine.scanModems() },
-                        onConnectModem = { engine.connectToModem(it) },
+                        onConnectModem = { engine.connectToModem(it, onOpenWifiPanel = onOpenWifiPanel) },
+                        onOpenWifiPanel = onOpenWifiPanel,
                         onDismissRadarNotice = { engine.dismissRadarNotice() },
                     )
                     2 -> AccountsScreen(
@@ -410,6 +474,7 @@ private fun GsbPulseRoot(
                                 else "Sıkı SSL sertifika doğrulaması aktif (önerilen).",
                             )
                         },
+                        onAutoCheckUpdatesToggle = { engine.setAutoCheckUpdatesEnabled(it) },
                         onCheckUpdates = { engine.checkForUpdatesManual() },
                         onOpenReleaseUrl = onOpenExternalUrl,
                         onReportIssue = { onOpenExternalUrl(engine.buildGithubIssueUrl()) },

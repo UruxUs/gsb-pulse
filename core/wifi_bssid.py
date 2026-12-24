@@ -129,6 +129,21 @@ def _parse_mac_bytes(bssid: str) -> list[int] | None:
         return None
 
 
+def _find_matching_profile(profiles_out: str, ssid: str) -> str | None:
+    """Extract the exact saved Windows Wi-Fi profile name matching ssid (case-insensitive)."""
+    target = (ssid or "").strip().lower()
+    if not target:
+        return None
+    for line in (profiles_out or "").splitlines():
+        if ":" not in line:
+            continue
+        _, val = line.split(":", 1)
+        name = val.strip()
+        if name and name.lower() == target:
+            return name
+    return None
+
+
 def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool, str, bool]:
     """Attempt to connect directly to a specific Access Point (BSSID) using Windows wlanapi.dll or Linux nmcli.
 
@@ -156,7 +171,7 @@ def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool
         except Exception as exc:
             return False, f"Modem değiştirme hatası: {exc}", False
 
-    # Ensure profile exists via netsh helper first (only adds profile if absent)
+    # Ensure profile exists via netsh helper first (only adds profile if absent for GSB/KYK)
     try:
         res = subprocess.run(
             ["netsh", "wlan", "show", "profiles"],
@@ -168,19 +183,52 @@ def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool
     except Exception:
         profiles_out = ""
 
-    if not re.search(rf":\s*{re.escape(ssid)}\s*$", profiles_out, re.IGNORECASE | re.MULTILINE):
-        # Create open profile via connect_to_wifi helper if GSBWIFI
-        if "gsb" in ssid.lower():
+    exact_profile = _find_matching_profile(profiles_out, ssid)
+    if not exact_profile:
+        if "gsb" in ssid.lower() or "kyk" in ssid.lower():
             connect_to_wifi(ssid, timeout_sec=6)
+            exact_profile = ssid
         else:
-            return False, f"'{ssid}' için kayıtlı Windows Wi-Fi profili bulunamadı.", False
+            return (
+                False,
+                f"'{ssid}' daha önce bu bilgisayara kaydedilmemiş. Şifreli ağlara ilk kez Windows Wi-Fi menüsünden bağlanın.",
+                False,
+            )
 
+    cur_info = get_wifi_info()
+    cur_ssid = (cur_info.get("ssid") or "").strip()
+    target_low = bssid.strip().lower()
+
+    # Case A: Switching to a DIFFERENT SSID -> use netsh directly (do NOT WlanDisconnect,
+    # otherwise Windows Auto-Connect snaps straight back to the previous network).
+    if cur_ssid.lower() != ssid.lower():
+        try:
+            cmd = ["netsh", "wlan", "connect", f"name={exact_profile}", f"ssid={ssid}"]
+            res = subprocess.run(cmd, capture_output=True, timeout=8, creationflags=CREATE_NO_WINDOW)
+            if res.returncode != 0:
+                err = humanize_win_error(decode_win_bytes(res.stderr or res.stdout).strip())
+                return False, f"'{ssid}' ağına geçiş başarısız: {err or 'Yanıt alınamadı.'}", False
+        except Exception as exc:
+            return False, f"'{ssid}' ağına geçiş hatası: {exc}", False
+
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            info = get_wifi_info()
+            if info.get("connected") and (info.get("ssid") or "").lower() == ssid.lower():
+                cur_bssid = (info.get("bssid") or "").lower()
+                return True, f"'{ssid}' ağına bağlanıldı.", cur_bssid == target_low
+            time.sleep(0.6)
+        return False, f"'{ssid}' ağına {timeout_sec} sn içinde bağlanılamadı.", False
+
+    # Case B: Switching BSSID on the SAME SSID (e.g., GSBWIFI 2.4 GHz <-> 5 GHz)
     try:
         wlanapi = ctypes.WinDLL("wlanapi.dll")
         negotiated = wintypes.DWORD()
         handle = wintypes.HANDLE()
         if wlanapi.WlanOpenHandle(2, None, ctypes.byref(negotiated), ctypes.byref(handle)) != 0:
             return False, "Windows WLAN API açılamadı.", False
+        fallback_used = False
+        fallback_err = 0
         try:
             iface_list_ptr = ctypes.POINTER(WLAN_INTERFACE_INFO_LIST)()
             if wlanapi.WlanEnumInterfaces(handle, None, ctypes.byref(iface_list_ptr)) != 0:
@@ -199,41 +247,61 @@ def connect_to_bssid(ssid: str, bssid: str, timeout_sec: int = 14) -> tuple[bool
                 for i, b in enumerate(mac_bytes):
                     bssid_list.BSSIDs[0][i] = b
 
+                ssid_bytes = ssid.encode("utf-8")[:32]
+                dot11_ssid = DOT11_SSID()
+                dot11_ssid.uSSIDLength = len(ssid_bytes)
+                for i, b in enumerate(ssid_bytes):
+                    dot11_ssid.ucSSID[i] = b
+
                 params = WLAN_CONNECTION_PARAMETERS()
                 params.wlanConnectionMode = WLAN_CONNECTION_MODE_PROFILE
-                params.strProfile = ssid
-                params.pDot11Ssid = None
+                params.strProfile = exact_profile
+                params.pDot11Ssid = ctypes.pointer(dot11_ssid)
                 params.pDesiredBssidList = ctypes.pointer(bssid_list)
                 params.dot11BssType = DOT11_BSS_TYPE_INFRASTRUCTURE
                 params.dwFlags = 0
 
-                # Disconnect first to force re-association to requested AP
+                # Short gap minimizes Windows Auto-Connect snapping back to the old AP
                 wlanapi.WlanDisconnect(handle, ctypes.byref(guid), None)
-                time.sleep(0.5)
+                time.sleep(0.15)
                 err = wlanapi.WlanConnect(handle, ctypes.byref(guid), ctypes.byref(params), None)
                 if err != 0:
-                    return False, f"Modem bağlantısı Windows tarafından reddedildi (kod={err}: {ctypes.FormatError(err)}).", False
+                    fallback_used = True
+                    fallback_err = err
+                    subprocess.run(
+                        ["netsh", "wlan", "connect", f"name={exact_profile}"],
+                        capture_output=True,
+                        timeout=6,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
             finally:
                 wlanapi.WlanFreeMemory(iface_list_ptr)
         finally:
             wlanapi.WlanCloseHandle(handle, None)
 
-        target_low = bssid.strip().lower()
-        deadline = time.time() + timeout_sec
+        if fallback_used:
+            return (
+                False,
+                f"Hedef modem Windows tarafından reddedildi (kod={fallback_err}); mevcut ağ bağlantısı yeniden denendi.",
+                False,
+            )
+
+        start_wait = time.time()
+        deadline = start_wait + timeout_sec
         while time.time() < deadline:
             info = get_wifi_info()
-            if info.get("connected") and info.get("ssid", "").lower() == ssid.lower():
+            if info.get("connected") and (info.get("ssid") or "").lower() == ssid.lower():
                 cur_bssid = (info.get("bssid") or "").lower()
                 if cur_bssid == target_low:
                     return True, f"Hedef modeme doğrudan bağlanıldı ({bssid}).", True
-                # Give driver 2s to settle if it briefly connected
-                if time.time() > deadline - (timeout_sec - 4):
+                # Give driver at least 3.5s to complete target BSSID association (e.g., 5 GHz)
+                if (time.time() - start_wait) >= 3.5:
                     return (
                         True,
                         f"{ssid} ağına bağlanıldı (Wi-Fi sürücüsü {cur_bssid or 'farklı bir AP'} seçti).",
                         False,
                     )
-            time.sleep(0.8)
+            time.sleep(0.6)
         return False, f"{bssid} modemine {timeout_sec} sn içinde bağlanılamadı.", False
     except Exception as exc:
         return False, f"Modem değiştirme hatası: {exc}", False

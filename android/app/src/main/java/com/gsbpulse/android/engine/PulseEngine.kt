@@ -25,7 +25,14 @@ import com.gsbpulse.android.data.UpdateCheckState
 import com.gsbpulse.android.data.WifiInfoState
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.TimeUnit
 import com.gsbpulse.android.network.SpeedTester
 import com.gsbpulse.android.network.WifiNetworkBinder
@@ -71,6 +78,7 @@ data class PulseUiState(
     val isHardwareEncrypted: Boolean = true,
     val pendingKick: PendingKickContext? = null,
     val captchaNeeded: Boolean = false,
+    val surveyNeeded: Boolean = false,
     val sslErrorActive: Boolean = false,
     val sslErrorDetail: String = "",
     val yieldedToOtherDevice: Boolean = false,
@@ -80,6 +88,7 @@ data class PulseUiState(
     val radarError: String = "",
     val speedTest: SpeedTestResult = SpeedTestResult(),
     val updateCheck: UpdateCheckState = UpdateCheckState(),
+    val updateBannerDismissed: Boolean = false,
     val autoLogoutAtMs: Long? = null,
     val autoLogoutRemainingSec: Int? = null,
     val liveSessionSeconds: Int = 0,
@@ -115,7 +124,9 @@ class PulseEngine(context: Context) {
     private var lastConnectedAtMs: Long = 0L
     private var sslCooldownUntilMs: Long = 0L
     private var lastResumeRefreshMs: Long = 0L
-    private var lowQuotaAlertedSession: Boolean = false
+    private val notifiedQuotaKeys = mutableSetOf<String>()
+    @Volatile
+    private var startupUpdateChecked: Boolean = false
     @Volatile
     private var notificationDismissedByUser: Boolean = false
 
@@ -124,7 +135,8 @@ class PulseEngine(context: Context) {
 
     init {
         addLog("info", "GSB Pulse Android başlatıldı (Android Keystore ${if (vault.isHardwareEncrypted) "aktif" else "yedek"}).")
-        PulseWifiJobService.syncSchedule(appContext, vault.getSettings().autoPilot)
+        val initSettings = vault.getSettings()
+        PulseWifiJobService.syncSchedule(appContext, initSettings.autoPilot || initSettings.showNotificationQuota)
         startNotificationObserver()
         registerWifiWatcher()
         startLiveTicker()
@@ -146,8 +158,9 @@ class PulseEngine(context: Context) {
                         st.internet.captivePortal,
                         st.portal.authenticated,
                         st.portal.reachable,
-                        st.portal.primaryPackage?.remainingMb?.toInt(),
+                        (st.portal.primaryPackage?.remainingMb?.times(100.0))?.toInt(),
                         st.portal.primaryPackage?.totalMb?.toInt(),
+                        (st.portal.socialPackage?.remainingMb?.times(10.0))?.toInt(),
                         st.settings.showNotificationQuota,
                     )
                 }
@@ -191,9 +204,14 @@ class PulseEngine(context: Context) {
         QuotaNotificationHelper.cancel(appContext)
     }
 
+    fun syncNotificationNow() {
+        QuotaNotificationHelper.sync(appContext, _state.value, notificationDismissedByUser)
+    }
+
     fun setAutoPilotEnabled(enabled: Boolean) {
-        updateSettings { it.copy(autoPilot = enabled) }
-        PulseWifiJobService.syncSchedule(appContext, enabled)
+        val next = vault.updateSettings { it.copy(autoPilot = enabled) }
+        _state.update { it.copy(settings = next) }
+        PulseWifiJobService.syncSchedule(appContext, next.autoPilot || next.showNotificationQuota)
         if (enabled) {
             onAutoPilotWifiTrigger(freshWifiConnect = false)
             showToast("Auto-Pilot açıldı — GSB bağlantısı kopunca otomatik yenilenecek.")
@@ -203,13 +221,23 @@ class PulseEngine(context: Context) {
     }
 
     fun setNotificationQuotaEnabled(enabled: Boolean) {
-        updateSettings { it.copy(showNotificationQuota = enabled) }
+        val next = vault.updateSettings { it.copy(showNotificationQuota = enabled) }
+        _state.update { it.copy(settings = next) }
+        PulseWifiJobService.syncSchedule(appContext, next.autoPilot || next.showNotificationQuota)
         notificationDismissedByUser = false
         QuotaNotificationHelper.sync(appContext, _state.value, userDismissed = false)
         showToast(
             if (enabled) "Canlı kota bildirimi açıldı (yalnızca GSB Wi-Fi'de görünür)."
             else "Canlı kota bildirimi kapatıldı.",
         )
+    }
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        updateSettings { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun dismissUpdateBanner() {
+        _state.update { it.copy(updateBannerDismissed = true) }
     }
 
     private fun startLiveTicker() {
@@ -225,7 +253,7 @@ class PulseEngine(context: Context) {
                     val elapsed = ((nowMs - cur.portal.fetchedAtMs) / 1000L).toInt().coerceAtLeast(0)
                     cur.portal.sessionSeconds + elapsed
                 } else {
-                    cur.liveSessionSeconds
+                    0
                 }
                 val nextLogoutRem = cur.autoLogoutAtMs?.let { target ->
                     ((target - nowMs) / 1000L).toInt().coerceAtLeast(0)
@@ -300,8 +328,55 @@ class PulseEngine(context: Context) {
         return Triple(overall, dnsBlocks, vpnBlocks)
     }
 
+    private fun checkQuotaAlerts(portal: PortalStatus, quiet: Boolean) {
+        if (!portal.authenticated) return
+        val settings = vault.getSettings()
+        val ownerKey = portal.ownerName.ifBlank { vault.getActiveAccountId() ?: "default" }
+        val prim = portal.primaryPackage
+        if (prim != null) {
+            val pKey = "$ownerKey:primary_low"
+            val remGb = prim.remainingMb / 1024.0
+            if (remGb <= settings.lowQuotaAlertGb) {
+                if (notifiedQuotaKeys.add(pKey)) {
+                    val msg = "Düşük kota uyarısı: Kalan genel kota ${com.gsbpulse.android.data.formatQuotaGb(prim.remainingMb)}."
+                    addLog("warn", msg)
+                    if (!quiet) showToast(msg, isError = true)
+                }
+            } else if (remGb > settings.lowQuotaAlertGb + 0.25) {
+                notifiedQuotaKeys.remove(pKey)
+            }
+        }
+        val social = portal.socialPackage
+        if (social != null && social.totalMb > 0.0) {
+            val emptyKey = "$ownerKey:social_empty"
+            val lowKey = "$ownerKey:social_low"
+            if (social.remainingMb <= 1.0) {
+                if (notifiedQuotaKeys.add(emptyKey)) {
+                    notifiedQuotaKeys.add(lowKey)
+                    val msg = "Sosyal medya kotanız bitti. Genel kotanız dursa bile sosyal medya uygulamalarında kesinti yaşanabilir."
+                    addLog("warn", msg)
+                    if (!quiet) showToast(msg, isError = true)
+                }
+            } else if (social.remainingMb <= 250.0) {
+                if (notifiedQuotaKeys.add(lowKey)) {
+                    val msg = "Sosyal medya kotanız azaldı (${com.gsbpulse.android.data.formatQuotaGb(social.remainingMb)} kaldı)."
+                    addLog("warn", msg)
+                    if (!quiet) showToast(msg, isError = true)
+                }
+            } else if (social.remainingMb > 300.0) {
+                notifiedQuotaKeys.remove(emptyKey)
+                notifiedQuotaKeys.remove(lowKey)
+            }
+        }
+    }
+
     fun refreshNow(quiet: Boolean = false) {
         scope.launch {
+            refreshNowSuspend(quiet = quiet)
+        }
+    }
+
+    suspend fun refreshNowSuspend(quiet: Boolean = false) {
             if (!quiet) {
                 _state.update { it.copy(busy = true, busyMessage = "Bağlantı ve kota kontrol ediliyor…") }
             }
@@ -311,19 +386,35 @@ class PulseEngine(context: Context) {
             val rawPortal = if (wifi.connected) portalClient.fetchStatus(allowInsecureSsl = settings.allowInsecureSsl) else PortalStatus(false, false)
 
             val isSslCertErr = rawPortal.error.startsWith("SSL_CERT_ERROR:")
+            val isSurveyErr = rawPortal.error.startsWith("SURVEY_REQUIRED:")
             val sslDetailFromRefresh = if (isSslCertErr) rawPortal.error.removePrefix("SSL_CERT_ERROR:").trim() else ""
-            val portal = if (isSslCertErr) {
-                rawPortal.copy(error = "Portal SSL sertifikası doğrulanamadı.")
-            } else {
-                rawPortal
+            val cleanedPortal = when {
+                isSslCertErr -> rawPortal.copy(error = "Portal SSL sertifikası doğrulanamadı.")
+                isSurveyErr -> rawPortal.copy(error = rawPortal.error.removePrefix("SURVEY_REQUIRED:").trim())
+                else -> rawPortal
             }
 
-            val wasAuth = _state.value.portal.authenticated
+            val prevPortal = _state.value.portal
+            val wasAuth = prevPortal.authenticated
+            // Transient timeout preservation: keep live quota during quiet background/periodic polls while still online
+            val portal = if (
+                quiet &&
+                !isSslCertErr &&
+                !isSurveyErr &&
+                !cleanedPortal.reachable &&
+                wasAuth &&
+                probe.online &&
+                !probe.captivePortal
+            ) {
+                prevPortal
+            } else {
+                cleanedPortal
+            }
+
             val nowMs = System.currentTimeMillis()
-            if (portal.authenticated) {
+            if (portal.authenticated && portal !== prevPortal) {
                 if (!wasAuth) {
                     lastConnectedAtMs = nowMs
-                    lowQuotaAlertedSession = false
                 }
                 vault.getActiveAccountId()?.let { accId ->
                     val prim = portal.primaryPackage
@@ -333,12 +424,8 @@ class PulseEngine(context: Context) {
                         remainingMb = prim?.remainingMb,
                         totalMb = prim?.totalMb,
                     )
-                    if (prim != null && !lowQuotaAlertedSession && (prim.remainingMb / 1024.0) < settings.lowQuotaAlertGb) {
-                        lowQuotaAlertedSession = true
-                        addLog("warn", "Düşük kota uyarısı: Kalan genel kota ${com.gsbpulse.android.data.formatQuotaGb(prim.remainingMb)}.")
-                        if (!quiet) showToast("Dikkat: Kalan kotanız ${com.gsbpulse.android.data.formatQuotaGb(prim.remainingMb)}!", isError = true)
-                    }
                 }
+                checkQuotaAlerts(portal, quiet)
             }
 
             // Detect rapid external disconnect shortly after connecting (e.g., old PC v2.0.0 Auto-Pilot kickback)
@@ -356,6 +443,11 @@ class PulseEngine(context: Context) {
                     portal = portal,
                     dnsBlocksQuota = dnsBlocks,
                     vpnBlocksQuota = vpnBlocks,
+                    surveyNeeded = when {
+                        portal.authenticated -> false
+                        isSurveyErr -> true
+                        else -> it.surveyNeeded && !cleanedPortal.reachable
+                    },
                     sslErrorActive = when {
                         portal.authenticated -> false
                         isSslCertErr -> true
@@ -367,7 +459,7 @@ class PulseEngine(context: Context) {
                         else -> it.sslErrorDetail
                     },
                     accounts = vault.listAccountsSafe(),
-                    liveSessionSeconds = portal.sessionSeconds,
+                    liveSessionSeconds = if (portal.authenticated) portal.sessionSeconds else 0,
                     yieldedToOtherDevice = when {
                         portal.authenticated -> false
                         rapidDropDetected -> true
@@ -380,9 +472,14 @@ class PulseEngine(context: Context) {
                     },
                 )
             }
+            QuotaNotificationHelper.sync(appContext, _state.value, notificationDismissedByUser)
+            if (probe.online && settings.autoCheckUpdates && !startupUpdateChecked) {
+                startupUpdateChecked = true
+                scope.launch { checkForUpdatesSuspend(manual = false) }
+            }
             if (rapidDropDetected) {
                 addLog("warn", "Hızlı oturum düşüşü algılandı (muhtemel cihaz çakışması); Auto-Pilot paslaşmayı önlemek için duraklatıldı.")
-            } else if (!isSslCertErr && shouldAutoPilotAttemptLogin(
+            } else if (!isSslCertErr && !isSurveyErr && shouldAutoPilotAttemptLogin(
                     autoPilot = settings.autoPilot,
                     wifi = wifi,
                     probe = probe,
@@ -398,6 +495,7 @@ class PulseEngine(context: Context) {
                 when {
                     portal.authenticated -> showToast("Kota ve oturum güncellendi.")
                     isSslCertErr -> showToast("Portal SSL sertifikası doğrulanamadı.", isError = true)
+                    isSurveyErr -> showToast("GSB portalı zorunlu anket doldurmanızı istiyor.", isError = true)
                     dnsBlocks -> showToast("İnternet var ama Özel DNS portalı engelliyor.", isError = true)
                     vpnBlocks -> showToast("İnternet var ama aktif VPN/WARP kotayı gizliyor.", isError = true)
                     !wifi.connected -> showToast("Wi-Fi bağlantısı yok.", isError = true)
@@ -405,7 +503,6 @@ class PulseEngine(context: Context) {
                     else -> showToast("GSB Wi-Fi oturumu kapalı, giriş yapabilirsiniz.")
                 }
             }
-        }
     }
 
     fun connectNow(silent: Boolean = false, source: String = "user") {
@@ -414,7 +511,7 @@ class PulseEngine(context: Context) {
         }
     }
 
-    private suspend fun connectNowSuspend(silent: Boolean = false, source: String = "user") {
+    internal suspend fun connectNowSuspend(silent: Boolean = false, source: String = "user") {
         if (_state.value.busy) return
         if (source == "user") {
             notificationDismissedByUser = false
@@ -439,6 +536,7 @@ class PulseEngine(context: Context) {
                     busyMessage = "GSB Wi-Fi bağlantısı başlatılıyor…",
                     overallStatus = OverallStatus.CONNECTING,
                     captchaNeeded = false,
+                    surveyNeeded = false,
                     sslErrorActive = false,
                     sslErrorDetail = "",
                     yieldedToOtherDevice = if (!isAutoPilot) false else it.yieldedToOtherDevice,
@@ -470,13 +568,14 @@ class PulseEngine(context: Context) {
             if (res.outcome == LoginOutcome.CONNECTED || res.outcome == LoginOutcome.ALREADY_CONNECTED) {
                 lastConnectedAtMs = nowMs
             }
-            if (res.outcome == LoginOutcome.SSL_ERROR) {
-                sslCooldownUntilMs = nowMs + 300_000L // 5 min cooldown on rogue/broken cert
+            if (res.outcome == LoginOutcome.SSL_ERROR || res.outcome == LoginOutcome.SURVEY_REQUIRED) {
+                sslCooldownUntilMs = nowMs + 300_000L // 5 min cooldown on cert error or mandatory survey
             }
 
             if (portal.authenticated) {
                 val prim = portal.primaryPackage
                 vault.updateAccountQuotaSnapshot(accId, portal.ownerName, prim?.remainingMb, prim?.totalMb)
+                checkQuotaAlerts(portal, quiet = silent)
             }
 
             // Detect Auto-Pilot hitting max-device -> politely yield to the other device!
@@ -504,6 +603,7 @@ class PulseEngine(context: Context) {
                     accounts = vault.listAccountsSafe(),
                     pendingKick = if (res.outcome == LoginOutcome.NEEDS_KICK_CONFIRMATION) res.pendingKick else null,
                     captchaNeeded = res.outcome == LoginOutcome.CAPTCHA_REQUIRED,
+                    surveyNeeded = if (portal.authenticated) false else res.outcome == LoginOutcome.SURVEY_REQUIRED,
                     sslErrorActive = res.outcome == LoginOutcome.SSL_ERROR,
                     sslErrorDetail = if (res.outcome == LoginOutcome.SSL_ERROR) res.sslErrorDetail else "",
                     yieldedToOtherDevice = if (yieldedNow) true else if (portal.authenticated) false else it.yieldedToOtherDevice,
@@ -538,11 +638,11 @@ class PulseEngine(context: Context) {
     suspend fun runAutoPilotCheckSuspend(freshWifiConnect: Boolean = false) {
         val now = System.currentTimeMillis()
         if (freshWifiConnect) {
-            // User walked away & reconnected to Wi-Fi fresh -> clear old yielded pause & dismissal
+            // User walked away & reconnected to Wi-Fi fresh -> clear old yielded pause, survey flag & dismissal
             notificationDismissedByUser = false
-            _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "") }
+            _state.update { it.copy(yieldedToOtherDevice = false, yieldMessage = "", surveyNeeded = false) }
         }
-        if (_state.value.yieldedToOtherDevice) return
+        if (_state.value.yieldedToOtherDevice || _state.value.surveyNeeded) return
         if (now < sslCooldownUntilMs) return
         if (now - lastAutoPilotAttemptMs < 18_000L) return
         val settings = vault.getSettings()
@@ -555,7 +655,7 @@ class PulseEngine(context: Context) {
         }
         val probe = binder.probeInternet()
         if (probe.online) {
-            refreshNow(quiet = true)
+            refreshNowSuspend(quiet = true)
             return
         }
         val portalSnapshot = if (probe.captivePortal || freshWifiConnect) {
@@ -581,6 +681,95 @@ class PulseEngine(context: Context) {
     }
 
     companion object {
+        const val RELEASES_FALLBACK_URL = "https://github.com/UruxUs/gsb-pulse/releases"
+
+        private fun safeReleaseUrl(raw: String): String {
+            val u = raw.trim()
+            return if (u.startsWith("https://github.com/UruxUs/gsb-pulse/releases")) u else RELEASES_FALLBACK_URL
+        }
+
+        fun selectAndroidReleaseFromManifest(jsonText: String): Pair<String, String>? {
+            return runCatching {
+                val root = Json.parseToJsonElement(jsonText).jsonObject
+                val platforms = (root["platforms"] as? JsonObject) ?: root
+                val rawEntry = platforms["android"] ?: return null
+                when (rawEntry) {
+                    is JsonPrimitive -> {
+                        val ver = rawEntry.contentOrNull?.trim().orEmpty()
+                        if (ver.isBlank()) null else ver to RELEASES_FALLBACK_URL
+                    }
+                    is JsonObject -> {
+                        val ver = rawEntry["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (ver.isBlank()) null
+                        else ver to safeReleaseUrl(rawEntry["url"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+        }
+
+        fun selectAndroidReleaseFromGithubArray(jsonText: String): Pair<String, String>? {
+            return runCatching {
+                val arr = Json.parseToJsonElement(jsonText).jsonArray
+                for (el in arr) {
+                    val rel = el as? JsonObject ?: continue
+                    val isDraft = rel["draft"]?.jsonPrimitive?.booleanOrNull == true
+                    val isPre = rel["prerelease"]?.jsonPrimitive?.booleanOrNull == true
+                    if (isDraft || isPre) continue
+                    val tag = rel["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val assets = rel["assets"]?.jsonArray ?: continue
+                    val hasApk = assets.any { assetEl ->
+                        val a = assetEl as? JsonObject ?: return@any false
+                        a["name"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT)?.endsWith(".apk") == true
+                    }
+                    if (hasApk && tag.isNotBlank()) {
+                        return@runCatching tag to safeReleaseUrl(rel["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    }
+                }
+                null
+            }.getOrNull()
+        }
+
+        /**
+         * SemVer comparison supporting pre-release tags so 2.1.4 < 2.2.0-beta.1 < 2.2.0-beta.2 < 2.2.0.
+         */
+        fun isNewerVersion(remoteTag: String, localVer: String): Boolean {
+            fun splitSemVer(raw: String): Triple<List<Int>, Boolean, List<String>> {
+                val clean = raw.trim().removePrefix("v").removePrefix("V")
+                val dashIdx = clean.indexOf('-')
+                val coreStr = if (dashIdx >= 0) clean.substring(0, dashIdx) else clean
+                val preStr = if (dashIdx >= 0) clean.substring(dashIdx + 1) else ""
+                val core = coreStr.split(".").map { it.toIntOrNull() ?: 0 }
+                val pre = if (preStr.isBlank()) emptyList() else preStr.split(".")
+                return Triple(core, pre.isEmpty(), pre)
+            }
+            val (rCore, rStable, rPre) = splitSemVer(remoteTag)
+            val (lCore, lStable, lPre) = splitSemVer(localVer)
+            val n = maxOf(rCore.size, lCore.size, 3)
+            for (i in 0 until n) {
+                val rv = rCore.getOrElse(i) { 0 }
+                val lv = lCore.getOrElse(i) { 0 }
+                if (rv != lv) return rv > lv
+            }
+            if (rStable != lStable) return rStable // stable > pre-release for same X.Y.Z
+            if (rStable) return false
+            val m = maxOf(rPre.size, lPre.size)
+            for (i in 0 until m) {
+                val rt = rPre.getOrNull(i) ?: return false
+                val lt = lPre.getOrNull(i) ?: return true
+                val rn = rt.toIntOrNull()
+                val ln = lt.toIntOrNull()
+                val cmp = when {
+                    rn != null && ln != null -> rn.compareTo(ln)
+                    rn != null -> -1
+                    ln != null -> 1
+                    else -> rt.lowercase(Locale.ROOT).compareTo(lt.lowercase(Locale.ROOT))
+                }
+                if (cmp != 0) return cmp > 0
+            }
+            return false
+        }
+
         /**
          * Pure decision guard matching desktop core/monitor.py:
          * - NEVER attempts login when internet is online or session is already authenticated.
@@ -694,72 +883,107 @@ class PulseEngine(context: Context) {
     }
 
     /**
-     * Manual, read-only update check triggered ONLY when the user explicitly taps the button.
-     * Sends zero user data and never downloads executable files automatically.
+     * Platform-aware, read-only update check.
+     * Startup checks ONLY read the static rate-limit-free version.json manifest and fail silently.
+     * Manual checks fall back to scanning GitHub Releases for an .apk asset so desktop-only tags
+     * never produce false update prompts on Android.
      */
     fun checkForUpdatesManual() {
         if (_state.value.updateCheck.checking) return
         scope.launch {
-            _state.update { it.copy(updateCheck = UpdateCheckState(checking = true, message = "GitHub sürümü okunuyor…")) }
+            checkForUpdatesSuspend(manual = true)
+        }
+    }
+
+    private suspend fun checkForUpdatesSuspend(manual: Boolean) {
+        if (manual) {
+            _state.update { it.copy(updateCheck = UpdateCheckState(checking = true, message = "Android sürümü kontrol ediliyor…")) }
+        }
+        val client = OkHttpClient.Builder()
+            .connectTimeout(if (manual) 6 else 4, TimeUnit.SECONDS)
+            .readTimeout(if (manual) 6 else 4, TimeUnit.SECONDS)
+            .build()
+        val current = BuildConfig.VERSION_NAME.removeSuffix("-debug")
+
+        var selected: Pair<String, String>? = null
+        // Tier 1: static public version.json manifest on GitHub Pages
+        runCatching {
+            val req = Request.Builder()
+                .url("https://uruxus.github.io/gsb-pulse/version.json")
+                .header("Accept", "application/json")
+                .header("User-Agent", "GSBPulse-Android")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    selected = selectAndroidReleaseFromManifest(resp.body?.string().orEmpty())
+                }
+            }
+        }
+
+        // Tier 2: manual fallback only — scan releases for an .apk asset
+        if (selected == null) {
+            if (!manual) return
             try {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(6, TimeUnit.SECONDS)
-                    .readTimeout(6, TimeUnit.SECONDS)
-                    .build()
                 val req = Request.Builder()
-                    .url("https://api.github.com/repos/UruxUs/gsb-pulse/releases/latest")
+                    .url("https://api.github.com/repos/UruxUs/gsb-pulse/releases?per_page=10")
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", "GSBPulse-Android/${BuildConfig.VERSION_NAME}")
                     .build()
                 client.newCall(req).execute().use { resp ->
+                    if (resp.code == 403) {
+                        _state.update {
+                            it.copy(updateCheck = UpdateCheckState(checked = true, message = "GitHub istek limiti dolu, biraz sonra tekrar deneyin."))
+                        }
+                        return
+                    }
                     if (!resp.isSuccessful) {
                         _state.update {
                             it.copy(updateCheck = UpdateCheckState(checked = true, message = "Sürüm bilgisi alınamadı (HTTP ${resp.code})."))
                         }
-                        return@use
+                        return
                     }
-                    val obj = JSONObject(resp.body?.string().orEmpty())
-                    val tag = obj.optString("tag_name", "").trim()
-                    val htmlUrl = obj.optString("html_url", "https://github.com/UruxUs/gsb-pulse/releases")
-                    val current = BuildConfig.VERSION_NAME.removeSuffix("-debug")
-                    val hasNew = isNewerVersion(tag, current)
-                    val msg = if (hasNew) {
-                        "Yeni sürüm yayınlandı: $tag (Mevcut: v$current)"
-                    } else {
-                        "Güncelsiniz (v$current • Son sürüm: ${tag.ifBlank { "v$current" }})"
-                    }
-                    _state.update {
-                        it.copy(
-                            updateCheck = UpdateCheckState(
-                                checked = true,
-                                hasUpdate = hasNew,
-                                latestVersion = tag,
-                                releaseUrl = htmlUrl,
-                                message = msg,
-                            )
-                        )
-                    }
-                    addLog("info", "Manuel güncelleme kontrolü: $msg")
+                    selected = selectAndroidReleaseFromGithubArray(resp.body?.string().orEmpty())
                 }
             } catch (_: Exception) {
                 _state.update {
                     it.copy(updateCheck = UpdateCheckState(checked = true, message = "GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edin."))
                 }
+                return
             }
         }
-    }
 
-    private fun isNewerVersion(remoteTag: String, localVer: String): Boolean {
-        val r = remoteTag.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
-        val l = localVer.trim().removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
-        val n = maxOf(r.size, l.size)
-        for (i in 0 until n) {
-            val rv = r.getOrElse(i) { 0 }
-            val lv = l.getOrElse(i) { 0 }
-            if (rv > lv) return true
-            if (rv < lv) return false
+        val hit = selected
+        if (hit == null) {
+            if (manual) {
+                _state.update {
+                    it.copy(updateCheck = UpdateCheckState(checked = true, message = "Android için yayınlanmış sürüm bulunamadı."))
+                }
+            }
+            return
         }
-        return false
+        val (rawTag, htmlUrl) = hit
+        val tagDisplay = if (rawTag.startsWith("v", ignoreCase = true)) rawTag else "v$rawTag"
+        val hasNew = isNewerVersion(rawTag, current)
+        val msg = if (hasNew) {
+            "Yeni Android sürümü yayınlandı: $tagDisplay (Mevcut: v$current)"
+        } else {
+            "Güncelsiniz (v$current • Android son sürüm: $tagDisplay)"
+        }
+        _state.update {
+            it.copy(
+                updateCheck = UpdateCheckState(
+                    checked = true,
+                    hasUpdate = hasNew,
+                    latestVersion = tagDisplay,
+                    releaseUrl = htmlUrl,
+                    message = msg,
+                ),
+                updateBannerDismissed = if (manual && hasNew) false else it.updateBannerDismissed,
+            )
+        }
+        if (manual || hasNew) {
+            addLog("info", "Güncelleme kontrolü: $msg")
+        }
     }
 
     fun dismissRadarNotice() {
@@ -809,15 +1033,15 @@ class PulseEngine(context: Context) {
         }
     }
 
-    fun connectToModem(ap: AccessPointItem) {
+    fun connectToModem(ap: AccessPointItem, onOpenWifiPanel: () -> Unit = {}) {
         scope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "${ap.ssid} (${ap.band}) modemine geçiliyor…") }
-            val (ok, msg) = radarScanner.connectToBssid(ap.ssid, ap.bssid)
-            _state.update { it.copy(busy = false, busyMessage = "") }
-            addLog(if (ok) "ok" else "warn", msg)
-            showToast(msg, isError = !ok)
-            if (ok) {
-                delay(1200L)
+            val out = radarScanner.connectToBssid(ap.ssid, ap.bssid, isGsb = ap.isGsb)
+            addLog(if (out.ok) "ok" else "warn", out.message)
+            showToast(out.message, isError = !out.ok)
+            if (out.openWifiPanel) {
+                onOpenWifiPanel()
+            } else if (out.ok && ap.isGsb) {
+                delay(1800L)
                 refreshNow(quiet = true)
                 scanModems()
             }

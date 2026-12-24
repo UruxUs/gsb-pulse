@@ -75,7 +75,7 @@ python app.py
 
 - **Yerel Şifreleme:** T.C. Kimlik numaranız ve şifreniz Windows'ta **DPAPI**, Android'de **Android Keystore (AES-256-GCM)**, Linux'ta kullanıcıya özel `0600` anahtar + makine kimliğine bağlı doğrulamalı şifreleme (`~/.config/gsb-pulse/`) ile yalnızca kendi cihazınızda saklanır; log dosyalarına asla yazılmaz.
 - **Sıkı SSL Sertifika Doğrulaması:** Kimlik bilgileri yalnızca `https://wifi.gsb.gov.tr` adresine ve geçerli sertifika doğrulamasıyla gönderilir. Sertifika doğrulanamazsa giriş durdurulur (Windows'ta yerel sertifika deposu `truststore` kullanılır; yalnızca sertifika hatası yaşanırsa Ayarlar'dan açık risk uyarısıyla yedek mod açılabilir).
-- **Sıfır Arka Plan Telemetrisi:** Uygulama dış sunuculara hiçbir veri göndermez. Güncelleme kontrolü yalnızca siz Ayarlar'dan *"Kontrol Et"* düğmesine bastığınızda GitHub Releases API'sinden son sürüm numarasını salt-okunur biçimde okur ve dosya indirmez.
+- **Sıfır Arka Plan Telemetrisi:** Uygulama dış sunuculara hiçbir kişisel veri veya kullanım istatistiği göndermez. ~~Güncelleme kontrolü yalnızca siz Ayarlar'dan *"Kontrol Et"* düğmesine bastığınızda GitHub Releases API'sinden son sürüm numarasını salt-okunur biçimde okur ve dosya indirmez.~~ Güncelleme kontrolü, açılışta oturum başına en fazla bir kez yalnızca salt-okunur ve platforma özel `version.json` dosyasını okuyarak mevcut sürümünüzün güncel olup olmadığını denetler (dosya indirmez, veri göndermez; Ayarlar'dan *"Açılışta Güncelleme Kontrol Et"* seçeneğiyle istediğiniz zaman kapatılabilir).
 
 ---
 

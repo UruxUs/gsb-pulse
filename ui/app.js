@@ -54,10 +54,15 @@
       .replaceAll('"', "&quot;");
   }
 
-  // ── Toast notifications (non-focus-stealing fixed DOM region) ───────────
+  // ── Toast notifications (non-focus-stealing, deduped, capped at 3) ──────
   function showToast(message, type = "info", durationMs = 4200) {
     if (document.querySelector("dialog[open]")) return;
     const region = $("#toast-region");
+    const existing = Array.from(region.querySelectorAll(".toast-item span"));
+    if (existing.some((el) => el.textContent === message)) return;
+    while (region.children.length >= 3) {
+      region.firstElementChild.remove();
+    }
     const toast = document.createElement("div");
     toast.className = `toast-item ${type}`;
     toast.setAttribute("role", "status");
@@ -648,6 +653,28 @@
       banner.classList.add("hidden");
     }
 
+    // Update banner & Settings update status sync
+    const upd = st.update_info || null;
+    const updBanner = $("#update-banner");
+    if (upd && upd.ok && upd.release_url) {
+      lastReleaseUrl = upd.release_url;
+    }
+    if (upd && upd.ok && upd.message) {
+      const statusEl = $("#update-status-text");
+      if (statusEl) statusEl.textContent = upd.message;
+      const openRelBtn = $("#btn-open-release");
+      if (openRelBtn) openRelBtn.classList.toggle("hidden", !(upd.has_update && upd.release_url));
+    }
+    if (updBanner) {
+      if (upd && upd.ok && upd.has_update && upd.release_url && !updateBannerDismissed) {
+        updBanner.classList.remove("hidden");
+        $("#update-banner-title").textContent = `Yeni ${upd.platform || ""} sürümü hazır: ${upd.latest_version || ""}`.replace(/\s+/g, " ").trim();
+        $("#update-banner-desc").textContent = upd.message || "";
+      } else {
+        updBanner.classList.add("hidden");
+      }
+    }
+
     // Auto-Pilot sync
     const apOn = Boolean(settings.auto_pilot);
     $("#quick-autopilot-toggle").checked = apOn;
@@ -784,6 +811,11 @@
     const showDnsCallout = Boolean(st.dns_blocks_quota) && !st.busy;
     $("#portal-dns-callout").classList.toggle("hidden", !showDnsCallout);
     $("#simple-dns-callout").classList.toggle("hidden", !showDnsCallout);
+    const showSurveyCallout = Boolean(st.survey_required) && !st.busy;
+    const pSurvey = $("#portal-survey-callout");
+    const sSurvey = $("#simple-survey-callout");
+    if (pSurvey) pSurvey.classList.toggle("hidden", !showSurveyCallout);
+    if (sSurvey) sSurvey.classList.toggle("hidden", !showSurveyCallout);
     if (showDnsCallout && st.dns) {
       const svrs = (st.dns.servers || []).join(", ");
       $("#portal-dns-callout-desc").textContent = svrs
@@ -828,6 +860,21 @@
       lowBox.classList.add("hidden");
     }
 
+    const socialNoteMsg = insights.social_state === "empty"
+      ? "Sosyal medya kotanız bitti. Genel kotanız dursa bile sosyal medya uygulamalarında kesinti yaşanabilir."
+      : insights.social_state === "low" && insights.social_remaining_mb != null
+        ? `Sosyal medya kotanız azaldı (${fmtGB(insights.social_remaining_mb)} kaldı).`
+        : "";
+    for (const el of [$("#social-quota-note"), $("#simple-social-note")]) {
+      if (!el) continue;
+      if (socialNoteMsg) {
+        el.classList.remove("hidden");
+        el.textContent = socialNoteMsg;
+      } else {
+        el.classList.add("hidden");
+      }
+    }
+
     // Simple quota bar
     if (primaryPkg) {
       const p = primaryPkg;
@@ -857,13 +904,15 @@
 
     // WARP card + Simple WARP
     const warp = st.warp || {};
+    warpInstalled = Boolean(warp.installed);
     $("#warp-badge").textContent = warp.label || "Kapalı";
     $("#warp-badge").classList.toggle("on", Boolean(warp.connected));
     $("#warp-icon-box").classList.toggle("active", Boolean(warp.connected));
     $("#simple-warp-status").textContent = warp.label || "Kapalı";
     for (const btn of [$("#btn-toggle-warp"), $("#btn-simple-warp")]) {
-      btn.disabled = !warp.installed;
-      btn.textContent = !warp.installed ? "Kurulu Değil" : warp.connected ? "Kapat" : "Aç";
+      btn.disabled = false;
+      btn.textContent = !warpInstalled ? "Nasıl Kurulur?" : warp.connected ? "Kapat" : "Aç";
+      btn.title = !warpInstalled ? "Kurulum ve kullanım bilgisini görmek için tıklayın" : "";
     }
 
     renderBandwidth(st.bandwidth);
@@ -1015,10 +1064,35 @@
     const res = await api().disconnect();
     if (res && res.message) showToast(res.message, res.ok ? "info" : "error");
   }
+  let warpInstalled = false;
+  const warpHelpDialog = $("#warp-help-dialog");
+  function openWarpHelpModal() {
+    if (warpHelpDialog && !warpHelpDialog.open) warpHelpDialog.showModal();
+  }
   async function handleWarpToggle() {
+    if (!warpInstalled) {
+      openWarpHelpModal();
+      return;
+    }
     if (!api()) return;
     const res = await api().toggle_warp();
     if (res && res.message) showToast(res.message, res.ok ? "success" : "error");
+  }
+  const btnWarpHelpClose = $("#btn-warp-help-close");
+  if (btnWarpHelpClose) {
+    btnWarpHelpClose.addEventListener("click", () => warpHelpDialog && warpHelpDialog.close());
+  }
+  const btnWarpOpenSite = $("#btn-warp-open-site");
+  if (btnWarpOpenSite) {
+    btnWarpOpenSite.addEventListener("click", () => {
+      if (api() && api().open_warp_site) api().open_warp_site();
+    });
+  }
+  const btnWarpInlineLink = $("#btn-warp-inline-link");
+  if (btnWarpInlineLink) {
+    btnWarpInlineLink.addEventListener("click", () => {
+      if (api() && api().open_warp_site) api().open_warp_site();
+    });
   }
 
   $("#btn-hero-connect").addEventListener("click", handleConnect);
@@ -1162,9 +1236,27 @@
   for (const btn of [$("#btn-simple-takeover"), $("#btn-portal-takeover")]) {
     if (btn) btn.addEventListener("click", () => { if (api()) api().connect(null); });
   }
+  for (const btn of [$("#btn-simple-open-survey"), $("#btn-portal-open-survey")]) {
+    if (btn) btn.addEventListener("click", () => { if (api()) api().open_portal_browser(); });
+  }
 
-  // Manual read-only update check button
+  // Platform-aware read-only update check button & dismissable banner
   let lastReleaseUrl = "";
+  let updateBannerDismissed = false;
+  const btnUpdateBannerOpen = $("#btn-update-banner-open");
+  if (btnUpdateBannerOpen) {
+    btnUpdateBannerOpen.addEventListener("click", () => {
+      if (api() && lastReleaseUrl) api().open_release_url(lastReleaseUrl);
+    });
+  }
+  const btnUpdateBannerDismiss = $("#btn-update-banner-dismiss");
+  if (btnUpdateBannerDismiss) {
+    btnUpdateBannerDismiss.addEventListener("click", () => {
+      updateBannerDismissed = true;
+      const updBanner = $("#update-banner");
+      if (updBanner) updBanner.classList.add("hidden");
+    });
+  }
   const btnCheckUpdates = $("#btn-check-updates");
   const btnOpenRelease = $("#btn-open-release");
   if (btnCheckUpdates) {

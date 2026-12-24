@@ -5,13 +5,108 @@ from __future__ import annotations
 from collections import deque
 import datetime
 import socket
+import sys
 import threading
 import time
 from typing import Any, Callable
 
 import requests
 
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.2.0-beta.1"
+UPDATE_MANIFEST_URL = "https://uruxus.github.io/gsb-pulse/version.json"
+GITHUB_RELEASES_API_URL = "https://api.github.com/repos/UruxUs/gsb-pulse/releases?per_page=10"
+GITHUB_RELEASES_FALLBACK_URL = "https://github.com/UruxUs/gsb-pulse/releases"
+SOCIAL_LOW_WARN_MB = 250.0
+SOCIAL_EMPTY_WARN_MB = 1.0
+
+
+def parse_version_tuple(v: str) -> tuple[tuple[int, ...], int, tuple[tuple[int, int | str], ...]]:
+    """Parse SemVer strings (e.g. 'v2.2.0-beta.1', '2.2.0') so 2.1.4 < 2.2.0-beta.1 < 2.2.0."""
+    clean = (v or "").strip().lstrip("vV")
+    if "-" in clean:
+        core_part, pre_part = clean.split("-", 1)
+    else:
+        core_part, pre_part = clean, ""
+    core_nums: list[int] = []
+    for p in core_part.split("."):
+        try:
+            core_nums.append(int(p))
+        except ValueError:
+            core_nums.append(0)
+    while len(core_nums) < 3:
+        core_nums.append(0)
+    if not pre_part:
+        return (tuple(core_nums), 1, ())
+    pre_tokens: list[tuple[int, int | str]] = []
+    for tok in pre_part.split("."):
+        if tok.isdigit():
+            pre_tokens.append((0, int(tok)))
+        else:
+            pre_tokens.append((1, tok.lower()))
+    return (tuple(core_nums), 0, tuple(pre_tokens))
+
+
+def is_newer_version(remote_ver: str, local_ver: str) -> bool:
+    return parse_version_tuple(remote_ver) > parse_version_tuple(local_ver)
+
+
+def _safe_release_url(url: str) -> str:
+    candidate = str(url or "").strip()
+    if candidate.startswith("https://github.com/UruxUs/gsb-pulse/releases"):
+        return candidate
+    return GITHUB_RELEASES_FALLBACK_URL
+
+
+def select_platform_release_from_manifest(manifest: dict[str, Any], platform_key: str) -> tuple[str, str] | None:
+    if not isinstance(manifest, dict):
+        return None
+    platforms = manifest.get("platforms")
+    entry = platforms.get(platform_key) if isinstance(platforms, dict) else manifest.get(platform_key)
+    if isinstance(entry, str):
+        ver = entry.strip()
+        return (ver, GITHUB_RELEASES_FALLBACK_URL) if ver else None
+    if isinstance(entry, dict):
+        ver = str(entry.get("version") or entry.get("tag") or "").strip()
+        if not ver:
+            return None
+        url = _safe_release_url(str(entry.get("url") or entry.get("release_url") or ""))
+        return ver, url
+    return None
+
+
+def select_platform_release_from_github_list(releases: list[dict[str, Any]], platform_key: str) -> tuple[str, str] | None:
+    if not isinstance(releases, list):
+        return None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag:
+            continue
+        assets = rel.get("assets") or []
+        matched = False
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "").lower()
+            if platform_key == "windows" and name.endswith(".exe"):
+                matched = True
+                break
+            if platform_key == "linux" and (".deb" in name or "linux" in name):
+                matched = True
+                break
+        if matched:
+            return tag, _safe_release_url(str(rel.get("html_url") or ""))
+    return None
+
+
+def autopilot_needs_auth(internet: dict[str, Any], portal: PortalStatus) -> bool:
+    """Only attempt background login on captive portal or when offline with reachable unauthenticated portal."""
+    if internet.get("captive_portal"):
+        return True
+    if internet.get("online"):
+        return False
+    return bool(portal.reachable and not portal.authenticated)
 
 from core.autostart import is_autostart_enabled, set_autostart
 from core.dns_manager import (
@@ -65,7 +160,10 @@ class PulseEngine:
         self._last_connectivity_check = 0.0
         self._cooldown_until = 0.0
         self._auto_logout_at: float | None = None
-        self._low_quota_notified = False
+        self._quota_notified_keys: set[str] = set()
+        self._update_info: dict[str, Any] | None = None
+        self._startup_update_checked = False
+        self._survey_required = False
         self._yielded_to_other_device = False
         self._yield_message = ""
         self._last_connected_at = 0.0
@@ -166,6 +264,7 @@ class PulseEngine:
 
     def _compute_quota_insights(self, history: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
         primary = self._portal.primary_package()
+        social = self._portal.social_package()
         low_thresh_gb = float(settings.get("low_quota_warn_gb", 2.0) or 2.0)
         low_warning = False
         today_used_mb: float | None = None
@@ -173,6 +272,17 @@ class PulseEngine:
         if primary:
             rem_gb = primary.remaining_mb / 1024.0
             low_warning = rem_gb <= low_thresh_gb
+
+        social_state = "none"
+        social_rem_mb: float | None = None
+        if social and social.total_mb > 0:
+            social_rem_mb = round(social.remaining_mb, 1)
+            if social.remaining_mb <= SOCIAL_EMPTY_WARN_MB:
+                social_state = "empty"
+            elif social.remaining_mb <= SOCIAL_LOW_WARN_MB:
+                social_state = "low"
+            else:
+                social_state = "ok"
 
         if history:
             today_start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -186,6 +296,9 @@ class PulseEngine:
             "low_warning": low_warning,
             "low_threshold_gb": low_thresh_gb,
             "today_used_mb": today_used_mb,
+            "social_state": social_state,
+            "social_remaining_mb": social_rem_mb,
+            "social_has_general_left": bool(primary and primary.remaining_mb > 50.0),
         }
 
     # ── Snapshot for UI & Tray ───────────────────────────────────────────────
@@ -233,6 +346,7 @@ class PulseEngine:
                 "portal": portal_dict,
                 "portal_hints": hints,
                 "dns_blocks_quota": dns_blocks_quota,
+                "survey_required": self._survey_required,
                 "quota_insights": insights,
                 "warp": dict(self._warp),
                 "dns": dict(self._dns),
@@ -244,6 +358,7 @@ class PulseEngine:
                 "yielded_to_other_device": self._yielded_to_other_device,
                 "yield_message": self._yield_message,
                 "app_version": APP_VERSION,
+                "update_info": dict(self._update_info) if self._update_info else None,
                 "quota_history": history,
                 "legacy_configs": self.vault.discover_legacy_configs() if not accounts else [],
                 "auto_logout_at": self._auto_logout_at,
@@ -263,6 +378,23 @@ class PulseEngine:
 
     def _initial_probe(self) -> None:
         self.refresh_all(force_portal=True)
+        self._maybe_check_startup_update()
+
+    def _maybe_check_startup_update(self) -> None:
+        with self._lock:
+            if self._startup_update_checked:
+                return
+            if not self.vault.get_settings().get("auto_check_updates", True):
+                return
+            if not self._internet.get("online"):
+                return
+            self._startup_update_checked = True
+        threading.Thread(
+            target=self.check_for_updates,
+            kwargs={"manual": False},
+            daemon=True,
+            name="pulse-update-check",
+        ).start()
 
     def _bandwidth_loop(self) -> None:
         while not self._stop_event.wait(1.0):
@@ -287,13 +419,14 @@ class PulseEngine:
             if now - self._last_connectivity_check >= check_interval:
                 self._last_connectivity_check = now
                 self._refresh_network_and_warp()
+                self._maybe_check_startup_update()
 
                 quota_interval = max(60, int(settings.get("quota_poll_sec", 300)))
                 should_poll_portal = (now - self._last_quota_poll >= quota_interval) or (
                     self._internet.get("captive_portal")
                 )
                 if should_poll_portal and not self._busy:
-                    self._refresh_portal()
+                    self._refresh_portal(quiet=True)
 
                 if (
                     settings.get("auto_pilot", True)
@@ -302,9 +435,7 @@ class PulseEngine:
                     and not self._yielded_to_other_device
                     and now >= self._cooldown_until
                 ):
-                    needs_auth = self._internet.get("captive_portal") or (
-                        self._portal.reachable and not self._portal.authenticated
-                    )
+                    needs_auth = autopilot_needs_auth(self._internet, self._portal)
                     if needs_auth and self.vault.get_active_account_id():
                         if now - self._last_auto_login_try >= 25:
                             self._last_auto_login_try = now
@@ -336,12 +467,100 @@ class PulseEngine:
             self._warp = warp
             self._dns = dns
 
-    def _refresh_portal(self) -> PortalStatus:
+    def _check_quota_notifications(self, status: PortalStatus) -> None:
+        if not status.authenticated:
+            return
+        owner_key = status.owner_name or (self.vault.get_active_account_id() or "default")
+        primary = status.primary_package()
+        social = status.social_package()
+
+        with self._lock:
+            if primary:
+                thresh_gb = float(self.vault.get_settings().get("low_quota_warn_gb", 2.0) or 2.0)
+                pkey = f"{owner_key}:primary_low"
+                rem_gb = primary.remaining_mb / 1024.0
+                if rem_gb <= thresh_gb:
+                    if pkey not in self._quota_notified_keys:
+                        self._quota_notified_keys.add(pkey)
+                        emit_primary = True
+                    else:
+                        emit_primary = False
+                else:
+                    emit_primary = False
+                    if rem_gb > thresh_gb + 0.25:
+                        self._quota_notified_keys.discard(pkey)
+            else:
+                emit_primary = False
+
+            emit_social: tuple[str, str] | None = None
+            if social and social.total_mb > 0:
+                empty_key = f"{owner_key}:social_empty"
+                low_key = f"{owner_key}:social_low"
+                if social.remaining_mb <= SOCIAL_EMPTY_WARN_MB:
+                    if empty_key not in self._quota_notified_keys:
+                        self._quota_notified_keys.add(empty_key)
+                        self._quota_notified_keys.add(low_key)
+                        emit_social = (
+                            "Sosyal Medya Kotası Bitti",
+                            "Sosyal medya kotanız tükendi. Genel kotanız dursa bile sosyal medya uygulamalarında kesinti yaşanabilir.",
+                        )
+                elif social.remaining_mb <= SOCIAL_LOW_WARN_MB:
+                    if low_key not in self._quota_notified_keys:
+                        self._quota_notified_keys.add(low_key)
+                        emit_social = (
+                            "Sosyal Medya Kotası Azaldı",
+                            f"Kalan sosyal medya kotanız {social.remaining_mb:.0f} MB seviyesine düştü.",
+                        )
+                elif social.remaining_mb > SOCIAL_LOW_WARN_MB + 50.0:
+                    self._quota_notified_keys.discard(empty_key)
+                    self._quota_notified_keys.discard(low_key)
+
+        if emit_primary and primary:
+            self._emit(
+                "notify",
+                {
+                    "level": "warn",
+                    "title": "Düşük Kota Uyarısı",
+                    "message": f"Kalan genel kotanız {primary.remaining_mb / 1024.0:.2f} GB seviyesine düştü.",
+                },
+            )
+        if emit_social:
+            self._emit(
+                "notify",
+                {
+                    "level": "warn",
+                    "title": emit_social[0],
+                    "message": emit_social[1],
+                },
+            )
+
+    def _refresh_portal(self, quiet: bool = False) -> PortalStatus:
         self.portal_client.verify_ssl = self.vault.get_settings().get("verify_ssl", True)
         status = self.portal_client.fetch_status(timeout=6.0)
         self._last_quota_poll = time.time()
+
+        is_survey = status.error.startswith("SURVEY_REQUIRED:")
+        if is_survey:
+            status.error = status.error.split(":", 1)[1].strip()
+            with self._lock:
+                self._survey_required = True
+                self._portal = status
+            return status
+
+        # Transient timeout preservation: keep last live quota during quiet polls while still online
+        if (
+            quiet
+            and not status.reachable
+            and self._portal.authenticated
+            and self._internet.get("online")
+            and not self._internet.get("captive_portal")
+        ):
+            return self._portal
+
         with self._lock:
             self._portal = status
+            if status.authenticated:
+                self._survey_required = False
         if status.authenticated:
             primary = status.primary_package()
             social = status.social_package()
@@ -358,23 +577,23 @@ class PulseEngine:
                     remaining_mb=primary.remaining_mb,
                     social_remaining_mb=social.remaining_mb if social else None,
                 )
-                thresh_gb = float(self.vault.get_settings().get("low_quota_warn_gb", 2.0) or 2.0)
-                if (primary.remaining_mb / 1024.0) <= thresh_gb and not self._low_quota_notified:
-                    self._low_quota_notified = True
-                    self._emit(
-                        "notify",
-                        {
-                            "level": "warn",
-                            "title": "Düşük Kota Uyarısı",
-                            "message": f"Kalan genel kotanız {primary.remaining_mb / 1024.0:.2f} GB seviyesine düştü.",
-                        },
-                    )
+            self._check_quota_notifications(status)
         return status
 
-    def refresh_all(self, force_portal: bool = True) -> dict[str, Any]:
+    def refresh_if_stale(self, max_age_sec: float = 45.0) -> None:
+        if self._busy or (time.time() - self._last_quota_poll) < max_age_sec:
+            return
+        threading.Thread(
+            target=self.refresh_all,
+            kwargs={"force_portal": True, "quiet": True},
+            daemon=True,
+            name="pulse-stale-refresh",
+        ).start()
+
+    def refresh_all(self, force_portal: bool = True, quiet: bool = False) -> dict[str, Any]:
         self._refresh_network_and_warp()
         if force_portal:
-            self._refresh_portal()
+            self._refresh_portal(quiet=quiet)
         snap = self.get_snapshot()
         self._emit("state", snap)
         return snap
@@ -466,6 +685,7 @@ class PulseEngine:
                 self._last_connected_at = time.time()
                 self._yielded_to_other_device = False
                 self._yield_message = ""
+                self._survey_required = False
             if result.portal_status:
                 with self._lock:
                     self._portal = result.portal_status
@@ -485,6 +705,7 @@ class PulseEngine:
                         remaining_mb=primary.remaining_mb,
                         social_remaining_mb=social.remaining_mb if social else None,
                     )
+                self._check_quota_notifications(result.portal_status)
             else:
                 self._refresh_portal()
 
@@ -525,6 +746,14 @@ class PulseEngine:
         elif result.status == "captcha_required":
             self._cooldown_until = time.time() + 180
             self.add_log("warn", result.message)
+        elif result.status == "survey_required":
+            with self._lock:
+                first_notice = not self._survey_required
+                self._survey_required = True
+            self._cooldown_until = time.time() + 300
+            self.add_log("warn", result.message)
+            if first_notice:
+                self._emit("notify", {"level": "warn", "title": "Zorunlu GSB Anketi", "message": result.message})
         elif result.status == "other_device_connected":
             if source == "autopilot":
                 rapid_kick = self._last_connected_at > 0 and (time.time() - self._last_connected_at) < 120
@@ -626,12 +855,16 @@ class PulseEngine:
         try:
             self._set_busy(True, f"Modeme bağlanılıyor ({bssid})…")
             ok, msg, exact = connect_to_bssid(ssid=ssid, bssid=bssid)
-            if ok and save_preferred:
+            is_gsb_target = any(k in (ssid or "").lower() for k in ("gsb", "kyk"))
+            if ok and not is_gsb_target:
+                self._cooldown_until = time.time() + 300
+            if ok and save_preferred and is_gsb_target:
                 self.vault.update_settings({"preferred_bssid": bssid})
             self.add_log("success" if ok else "warn", msg)
             time.sleep(1.0)
             self._refresh_network_and_warp()
-            self._refresh_portal()
+            if is_gsb_target:
+                self._refresh_portal(quiet=True)
             return {"ok": ok, "message": msg, "exact_bssid": exact}
         finally:
             self._set_busy(False, "")
@@ -808,42 +1041,73 @@ class PulseEngine:
         self._emit("state", self.get_snapshot())
         return updated
 
-    def check_for_updates(self) -> dict[str, Any]:
-        """Manual, read-only update check triggered ONLY on explicit user click (no background telemetry)."""
-        def _ver_tuple(v: str) -> tuple[int, ...]:
-            parts = []
-            for p in (v or "").strip().lstrip("vV").split("."):
-                try:
-                    parts.append(int(p))
-                except ValueError:
-                    parts.append(0)
-            return tuple(parts)
+    def check_for_updates(self, manual: bool = True) -> dict[str, Any]:
+        """Platform-aware, read-only update check.
 
+        Startup checks (manual=False) ONLY fetch the static rate-limit-free version.json
+        manifest and fail silently if unavailable. Manual checks fall back to scanning
+        GitHub Releases assets for the current platform so Android-only tags never
+        trigger false update prompts on Windows or Linux.
+        """
+        platform_key = "windows" if sys.platform == "win32" else "linux"
+        platform_label = "Windows" if platform_key == "windows" else "Linux"
+
+        selected: tuple[str, str] | None = None
+        last_error_msg = ""
+
+        # Tier 1: static public manifest on GitHub Pages (zero NAT rate limit)
         try:
             resp = requests.get(
-                "https://api.github.com/repos/UruxUs/gsb-pulse/releases/latest",
-                headers={"Accept": "application/vnd.github+json", "User-Agent": f"GSBPulse/{APP_VERSION}"},
-                timeout=6.0,
+                UPDATE_MANIFEST_URL,
+                headers={"Accept": "application/json", "User-Agent": "GSBPulse"},
+                timeout=5.0 if manual else 4.0,
             )
-            if resp.status_code != 200:
-                return {"ok": False, "message": f"GitHub sürüm bilgisi alınamadı (HTTP {resp.status_code})."}
-            data = resp.json()
-            tag = str(data.get("tag_name") or "").strip()
-            url = str(data.get("html_url") or "https://github.com/UruxUs/gsb-pulse/releases")
-            has_new = _ver_tuple(tag) > _ver_tuple(APP_VERSION)
-            msg = (
-                f"Yeni sürüm yayınlandı: {tag} (Mevcut: v{APP_VERSION})"
-                if has_new
-                else f"Güncelsiniz (v{APP_VERSION} • GitHub son sürüm: {tag or 'v' + APP_VERSION})"
-            )
-            self.add_log("info", f"Manuel güncelleme kontrolü: {msg}")
-            return {
-                "ok": True,
-                "has_update": has_new,
-                "latest_version": tag,
-                "current_version": f"v{APP_VERSION}",
-                "release_url": url,
-                "message": msg,
-            }
+            if resp.status_code == 200:
+                selected = select_platform_release_from_manifest(resp.json(), platform_key)
         except Exception as exc:
-            return {"ok": False, "message": f"GitHub'a ulaşılamadı ({exc.__class__.__name__})."}
+            last_error_msg = f"Sürüm dosyasına ulaşılamadı ({exc.__class__.__name__})."
+
+        # Tier 2: manual fallback only — scan releases by platform asset
+        if selected is None:
+            if not manual:
+                return {"ok": False, "silent": True}
+            try:
+                resp = requests.get(
+                    GITHUB_RELEASES_API_URL,
+                    headers={"Accept": "application/vnd.github+json", "User-Agent": f"GSBPulse/{APP_VERSION}"},
+                    timeout=6.0,
+                )
+                if resp.status_code == 403:
+                    return {"ok": False, "message": "GitHub istek limiti dolu, biraz sonra tekrar deneyin."}
+                if resp.status_code != 200:
+                    return {"ok": False, "message": f"GitHub sürüm bilgisi alınamadı (HTTP {resp.status_code})."}
+                selected = select_platform_release_from_github_list(resp.json(), platform_key)
+                if selected is None:
+                    return {"ok": False, "message": f"{platform_label} için yayınlanmış sürüm bulunamadı."}
+            except Exception as exc:
+                return {"ok": False, "message": last_error_msg or f"GitHub'a ulaşılamadı ({exc.__class__.__name__})."}
+
+        tag, url = selected
+        tag_display = tag if tag.lower().startswith("v") else f"v{tag}"
+        has_new = is_newer_version(tag, APP_VERSION)
+        msg = (
+            f"Yeni {platform_label} sürümü yayınlandı: {tag_display} (Mevcut: v{APP_VERSION})"
+            if has_new
+            else f"Güncelsiniz (v{APP_VERSION} • {platform_label} son sürüm: {tag_display})"
+        )
+        result = {
+            "ok": True,
+            "has_update": has_new,
+            "latest_version": tag_display,
+            "current_version": f"v{APP_VERSION}",
+            "platform": platform_label,
+            "release_url": url,
+            "message": msg,
+        }
+        with self._lock:
+            self._update_info = dict(result)
+        if manual or has_new:
+            self.add_log("info", f"Güncelleme kontrolü: {msg}")
+        if not manual and has_new:
+            self._emit("state", self.get_snapshot())
+        return result

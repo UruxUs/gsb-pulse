@@ -291,4 +291,102 @@ class GsbPortalParserTest {
             )
         )
     }
+
+    @Test
+    fun detectsSurveyWithoutFalsePositiveOnIndexAnnouncement() {
+        val indexWithAnnouncement = sampleTurkishIndexHtml.replace(
+            """<span class="myinfo">ÖRNEK ÖĞRENCİ</span>""",
+            """<span class="myinfo">ÖRNEK ÖĞRENCİ</span><span class="myinfoDuyuru">Yurt memnuniyet anketi için tıklayın, anketi tamamla</span>""",
+        )
+        assertFalse(GsbPortalParser.pageHasSurvey(indexWithAnnouncement, "https://wifi.gsb.gov.tr/index.html"))
+        assertFalse(
+            GsbPortalParser.pageHasSurvey(
+                """<html><body><form action="/j_spring_security_check"><input name="j_username"/></form></body></html>""",
+                "https://wifi.gsb.gov.tr/login.html",
+            )
+        )
+        assertTrue(GsbPortalParser.pageHasSurvey("<html><body><p>Anket</p></body></html>", "https://wifi.gsb.gov.tr/anket.html"))
+        assertTrue(
+            GsbPortalParser.pageHasSurvey(
+                """<html><body><form action="/submit"><p>Lütfen memnuniyet anketi sorularını yanıtlayın</p><button>Gönder</button></form></body></html>""",
+                "https://wifi.gsb.gov.tr/form.html",
+            )
+        )
+    }
+
+    @Test
+    fun wifiRssiPercentAndFrequencyChannelsCoverOldAndNewBands() {
+        val scanner = com.gsbpulse.android.radar.WifiRadarScanner.Companion
+        assertEquals(0, scanner.rssiToPercent(-125))
+        assertEquals(0, scanner.rssiToPercent(-100))
+        assertEquals(50, scanner.rssiToPercent(-75))
+        assertEquals(100, scanner.rssiToPercent(-50))
+        assertEquals(100, scanner.rssiToPercent(-20))
+
+        assertEquals(1, scanner.frequencyToChannel(2412))
+        assertEquals(14, scanner.frequencyToChannel(2484))
+        assertEquals(36, scanner.frequencyToChannel(5180))
+        assertEquals(149, scanner.frequencyToChannel(5745))
+        assertEquals(1, scanner.frequencyToChannel(5955))
+        assertEquals(0, scanner.frequencyToChannel(0))
+    }
+
+    @Test
+    fun notificationGsbContextMatchesStrictRules() {
+        val helper = com.gsbpulse.android.service.QuotaNotificationHelper
+        assertFalse(helper.isConfirmedGsbContext(com.gsbpulse.android.engine.PulseUiState()))
+
+        val nonGsbWifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "EvWifi", isGsbNetwork = false)
+        assertFalse(helper.isConfirmedGsbContext(com.gsbpulse.android.engine.PulseUiState(wifi = nonGsbWifi)))
+
+        val authUnknownSsid = com.gsbpulse.android.engine.PulseUiState(
+            wifi = com.gsbpulse.android.data.WifiInfoState(connected = true, ssid = "", isGsbNetwork = false),
+            portal = com.gsbpulse.android.data.PortalStatus(reachable = true, authenticated = true),
+        )
+        assertTrue(helper.isConfirmedGsbContext(authUnknownSsid))
+
+        val captiveState = com.gsbpulse.android.engine.PulseUiState(
+            wifi = nonGsbWifi,
+            internet = com.gsbpulse.android.data.InternetProbe(online = false, captivePortal = true),
+        )
+        assertTrue(helper.isConfirmedGsbContext(captiveState))
+    }
+
+    @Test
+    fun androidUpdateSelectionFiltersApkAssetsAndSanitizesUrls() {
+        val manifest = """
+            {"platforms":{"android":{"version":"2.1.5","url":"https://evil.example/a.apk"},"windows":{"version":"2.2.0"}}}
+        """.trimIndent()
+        val mHit = com.gsbpulse.android.engine.PulseEngine.selectAndroidReleaseFromManifest(manifest)
+        assertNotNull(mHit)
+        assertEquals("2.1.5", mHit!!.first)
+        assertEquals(com.gsbpulse.android.engine.PulseEngine.RELEASES_FALLBACK_URL, mHit.second)
+
+        val ghList = """
+            [
+              {"tag_name":"v2.2.0","draft":false,"prerelease":false,"html_url":"https://github.com/UruxUs/gsb-pulse/releases/tag/v2.2.0","assets":[{"name":"GSB-Pulse-Setup.exe"}]},
+              {"tag_name":"v2.1.4","draft":false,"prerelease":false,"html_url":"https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.4","assets":[{"name":"GSB-Pulse-Android.apk"}]}
+            ]
+        """.trimIndent()
+        val gHit = com.gsbpulse.android.engine.PulseEngine.selectAndroidReleaseFromGithubArray(ghList)
+        assertNotNull(gHit)
+        assertEquals("v2.1.4", gHit!!.first)
+    }
+
+    @Test(expected = java.security.cert.CertificateException::class)
+    fun trustManagerRejectsEmptyChain() {
+        val emptyPem = java.io.ByteArrayInputStream(ByteArray(0))
+        val tm = GsbTrustManager.fromPemStreams(emptyPem)
+        tm.checkServerTrusted(emptyArray<java.security.cert.X509Certificate>(), "RSA")
+    }
+
+    @Test
+    fun semverPreReleaseComparisonOrdersBetaBeforeStable() {
+        assertTrue(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("v2.2.0", "2.2.0-beta.1"))
+        assertTrue(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("v2.2.0-beta.2", "2.2.0-beta.1"))
+        assertTrue(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("2.2.0-beta.1", "2.1.4"))
+        assertFalse(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("2.1.4", "2.2.0-beta.1"))
+        assertFalse(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("2.2.0-beta.1", "2.2.0"))
+        assertFalse(com.gsbpulse.android.engine.PulseEngine.isNewerVersion("v2.2.0-beta.1", "2.2.0-beta.1"))
+    }
 }

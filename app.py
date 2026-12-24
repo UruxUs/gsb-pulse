@@ -151,6 +151,10 @@ class DesktopAPI:
             return True
         return False
 
+    def open_warp_site(self) -> bool:
+        webbrowser.open("https://one.one.one.one/")
+        return True
+
     def get_sanitized_diagnostics(self) -> str:
         import platform
         snap = self.engine.get_snapshot()
@@ -342,6 +346,7 @@ def main() -> None:
         # Push fresh state & gentle resize repaint tick so WebView2 wakes cleanly from tray
         if window_ref["ready"]:
             _queue_ui("state", engine.get_snapshot())
+            engine.refresh_if_stale(45.0)
             def _nudge_paint() -> None:
                 try:
                     win.evaluate_js("requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));")
@@ -427,6 +432,7 @@ def main() -> None:
         window_ref["visible"] = True
         if window_ref["ready"]:
             _queue_ui("state", engine.get_snapshot())
+            engine.refresh_if_stale(45.0)
 
     win.events.closing += on_closing
     win.events.loaded += on_loaded

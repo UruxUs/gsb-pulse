@@ -42,8 +42,8 @@ class SecureVault(context: Context) {
             )
             enc = true
             p
-        } catch (_: Exception) {
-            // Fallback for rare OEM ROMs with broken Keystore implementations
+        } catch (_: Throwable) {
+            // Fallback for rare OEM ROMs with broken Keystore/Tink implementations
             context.applicationContext.getSharedPreferences("gsb_pulse_vault_fallback", Context.MODE_PRIVATE)
         }
         isHardwareEncrypted = enc
@@ -57,7 +57,7 @@ class SecureVault(context: Context) {
 
     @Synchronized
     private fun readAccounts(): MutableList<StoredAccount> {
-        val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return mutableListOf()
+        val raw = runCatching { prefs.getString(KEY_ACCOUNTS, null) }.getOrNull() ?: return mutableListOf()
         return runCatching {
             json.decodeFromString<List<StoredAccount>>(raw).toMutableList()
         }.getOrElse { mutableListOf() }
@@ -70,7 +70,7 @@ class SecureVault(context: Context) {
 
     @Synchronized
     fun getSettings(): AppSettings {
-        val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
+        val raw = runCatching { prefs.getString(KEY_SETTINGS, null) }.getOrNull() ?: return AppSettings()
         return runCatching { json.decodeFromString<AppSettings>(raw) }.getOrElse { AppSettings() }
     }
 
@@ -84,7 +84,7 @@ class SecureVault(context: Context) {
     @Synchronized
     fun getActiveAccountId(): String? {
         val accounts = readAccounts()
-        val cur = prefs.getString(KEY_ACTIVE_ID, null)
+        val cur = runCatching { prefs.getString(KEY_ACTIVE_ID, null) }.getOrNull()
         if (cur != null && accounts.any { it.id == cur }) return cur
         val first = accounts.firstOrNull()?.id
         if (first != null) {

@@ -15,6 +15,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Keep system-instantiated Android JobService and BroadcastReceiver
+-keep class com.gsbpulse.android.service.PulseWifiJobService { *; }
+-keep class com.gsbpulse.android.service.QuotaNotificationReceiver { *; }
+
 # OkHttp, Jsoup & Tink compile-only annotations safety
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**

@@ -325,6 +325,18 @@ fun SimpleModeScreen(
             }
         }
 
+        if (state.surveyNeeded) {
+            item {
+                SurveyAlertCard(onOpenBrowser = onOpenPortalBrowser)
+            }
+        }
+
+        state.portal.socialPackage?.takeIf { it.totalMb > 0.0 && it.remainingMb <= 250.0 }?.let { soc ->
+            item {
+                SocialQuotaNoticeCard(remainingMb = soc.remainingMb)
+            }
+        }
+
         // Quick Controls Card
         item {
             TactileCard {
@@ -582,6 +594,12 @@ fun DashboardScreen(
         if (state.captchaNeeded) {
             item { CaptchaAlertCard(onOpenPortalBrowser) }
         }
+        if (state.surveyNeeded) {
+            item { SurveyAlertCard(onOpenPortalBrowser) }
+        }
+        social?.takeIf { it.totalMb > 0.0 && it.remainingMb <= 250.0 }?.let { soc ->
+            item { SocialQuotaNoticeCard(remainingMb = soc.remainingMb) }
+        }
 
         // Dual Quota Ring Gauges
         item {
@@ -735,6 +753,7 @@ fun RadarScreen(
     onRequestLocationPermission: () -> Unit,
     onScan: () -> Unit,
     onConnectModem: (AccessPointItem) -> Unit,
+    onOpenWifiPanel: () -> Unit,
     onDismissRadarNotice: () -> Unit,
 ) {
     val c = LocalPulseColors.current
@@ -826,20 +845,30 @@ fun RadarScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text("Modem Radarı", color = c.text1, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("En boş 5 GHz GSB modemini seçip bağlanın", color = c.text2, fontSize = 12.sp)
+                    Text("GSB modemini seçin veya diğer ağlar için Wi-Fi ayarını açın", color = c.text2, fontSize = 11.sp)
                 }
-                Button(
-                    onClick = if (hasLocationPermission) onScan else onRequestLocationPermission,
-                    enabled = !state.radarScanning,
-                    shape = RoundedCornerShape(4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.olive, contentColor = c.primaryButtonFg),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Icon(Icons.Rounded.Radar, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (state.radarScanning) "Taranıyor…" else "Tara", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = onOpenWifiPanel,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp),
+                    ) {
+                        Text("Wi-Fi Ayarı", color = c.text1, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = if (hasLocationPermission) onScan else onRequestLocationPermission,
+                        enabled = !state.radarScanning,
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.olive, contentColor = c.primaryButtonFg),
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Radar, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (state.radarScanning) "Taranıyor…" else "Tara", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -1110,6 +1139,7 @@ fun SettingsScreen(
     onNotificationQuotaToggle: (Boolean) -> Unit,
     onPeakHourToggle: (Boolean) -> Unit,
     onAllowInsecureSslToggle: (Boolean) -> Unit,
+    onAutoCheckUpdatesToggle: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
     onReportIssue: () -> Unit,
@@ -1224,16 +1254,26 @@ fun SettingsScreen(
                 HorizontalDivider(color = c.border)
                 Spacer(Modifier.height(10.dp))
 
+                SettingSwitchRow(
+                    title = "Açılışta Güncelleme Kontrol Et",
+                    subtitle = "Açılışta yalnızca salt-okunur sürüm dosyasını okur; veri göndermez, dosya indirmez.",
+                    checked = state.settings.autoCheckUpdates,
+                    onCheckedChange = onAutoCheckUpdatesToggle,
+                )
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = c.border)
+                Spacer(Modifier.height(10.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Güncelleme Kontrolü (Manuel)", color = c.text1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Güncelleme Kontrolü", color = c.text1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
                             state.updateCheck.message.ifBlank {
-                                "Arka planda otomatik çalışmaz. Yalnızca siz bastığınızda GitHub Releases'tan son sürüm numarasını okur; veri göndermez, dosya indirmez."
+                                "Android sürümünü salt-okunur kontrol eder; veri göndermez, dosya indirmez."
                             },
                             color = if (state.updateCheck.hasUpdate) c.olive else c.text2,
                             fontSize = 11.sp,
@@ -1634,6 +1674,57 @@ private fun CaptchaAlertCard(onOpenBrowser: () -> Unit) {
         ) {
             Text("Tarayıcıda Aç", color = c.crimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
+    }
+}
+
+@Composable
+private fun SurveyAlertCard(onOpenBrowser: () -> Unit) {
+    val c = LocalPulseColors.current
+    TactileCard(accentBarColor = c.brass, borderColor = c.brass) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, null, tint = c.brass, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("GSB Portalı Zorunlu Anket İstiyor", color = c.brass, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Bağlantı için tarayıcıda wifi.gsb.gov.tr adresini açıp anketi tamamlamanız gerekiyor.", color = c.text2, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onOpenBrowser,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, c.brass),
+        ) {
+            Text("Tarayıcıda Aç", color = c.brass, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun SocialQuotaNoticeCard(remainingMb: Double) {
+    val c = LocalPulseColors.current
+    val isEmpty = remainingMb <= 1.0
+    val accent = if (isEmpty) c.crimson else c.brass
+    TactileCard(accentBarColor = accent, borderColor = accent) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, null, tint = accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (isEmpty) "Sosyal Medya Kotanız Bitti" else "Sosyal Medya Kotanız Azaldı",
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (isEmpty) {
+                "Genel kotanız dursa bile sosyal medya uygulamalarında kesinti yaşanabilir."
+            } else {
+                "Kalan sosyal medya kotanız: ${formatQuotaGb(remainingMb)}."
+            },
+            color = c.text2,
+            fontSize = 12.sp,
+        )
     }
 }
 

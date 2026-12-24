@@ -1174,12 +1174,28 @@ dialog::backdrop {
   padding: 3px 8px; border-radius: var(--radius-sm);
 }
 .modal-badge.warn { background: var(--accent-brass-soft); color: var(--accent-brass); border: 1px solid var(--accent-brass); }
+.modal-badge.info { background: var(--accent-steel-soft, var(--bg-well)); color: var(--accent-steel, var(--text-2)); border: 1px solid var(--border-strong); }
 .modal-inner h1 { margin: 0; font-size: 17px; font-weight: 700; }
 .modal-desc { margin: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
 .modal-info-box {
   background: var(--bg-well); border: 1px solid var(--border);
   border-radius: var(--radius-md); padding: 9px 11px; font-size: 12px;
 }
+.modal-steps {
+  margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px;
+  font-size: 12.5px; color: var(--text-1); line-height: 1.5;
+}
+.modal-steps code {
+  font-size: 11.5px; padding: 1px 5px; border-radius: var(--radius-sm);
+  background: var(--bg-well); border: 1px solid var(--border);
+}
+.inline-link-btn {
+  display: inline; padding: 1px 6px; margin: 0; font: inherit; font-size: 11.5px; font-weight: 700;
+  color: var(--accent-olive, var(--accent-brass)); background: var(--bg-well);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.inline-link-btn:hover { background: var(--bg-hover, var(--bg-panel)); }
 .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 

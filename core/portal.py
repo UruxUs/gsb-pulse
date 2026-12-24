@@ -67,6 +67,19 @@ CAPTCHA_MARKERS = (
     "tek kullanımlık şifre",
 )
 
+SURVEY_PHRASES = (
+    "anketi tamamla",
+    "ankete katıl",
+    "ankete katil",
+    "memnuniyet anketi",
+    "değerlendirme anketi",
+    "degerlendirme anketi",
+    "zorunlu anket",
+    "anket formu",
+    "soruları yanıtla",
+    "sorulari yanitla",
+)
+
 MAX_DEVICE_MARKERS = (
     "maksimum cihaz hakkı dolu",
     "maksimum cihaz hakki dolu",
@@ -317,6 +330,35 @@ def page_has_captcha(page_html: str) -> bool:
     cleaned = re.sub(r"<script[^>]*>.*?</script>", " ", low, flags=re.DOTALL)
     cleaned = re.sub(r"<head[^>]*>.*?</head>", " ", cleaned, flags=re.DOTALL)
     return any(marker in cleaned for marker in CAPTCHA_MARKERS)
+
+
+def page_has_survey(page_html: str, location: str = "") -> bool:
+    """Detect mandatory GSB survey interstitials without false positives on index.html announcements."""
+    if not page_html and not location:
+        return False
+    low_raw = (page_html or "").lower()
+    if page_has_login_form(page_html) or looks_like_max_device(page_html, location) or page_has_captcha(page_html):
+        return False
+    # Never trigger on authenticated quota index page even if announcements mention "anket"
+    if "mainpanel:kota" in low_raw or "servisupdateform" in low_raw:
+        return False
+    if location:
+        try:
+            path = urlparse(location).path.lower()
+            if "anket" in path or "survey" in path:
+                return True
+        except Exception:
+            pass
+    cleaned = re.sub(r"<script[^>]*>.*?</script>", " ", low_raw, flags=re.DOTALL)
+    cleaned = re.sub(r"<head[^>]*>.*?</head>", " ", cleaned, flags=re.DOTALL)
+    cleaned = cleaned.replace("\u0307", "")
+    if "<form" not in cleaned:
+        return False
+    if any(p in cleaned for p in SURVEY_PHRASES):
+        return True
+    if "anket" in cleaned and any(w in cleaned for w in ("gönder", "gonder", "kaydet", "tamamla", "oyla", "devam")):
+        return True
+    return False
 
 
 def looks_like_max_device(page_html: str, location: str = "") -> bool:
@@ -656,7 +698,14 @@ class GSBPortalClient:
                 return PortalStatus(reachable=False, authenticated=False, error="Portal farklı bir adrese yönlendirdi.")
             if resp.status_code >= 400:
                 return PortalStatus(reachable=True, authenticated=False, error=f"HTTP {resp.status_code}")
-            return parse_index_page(resp.text)
+            parsed = parse_index_page(resp.text)
+            if not parsed.authenticated and page_has_survey(resp.text or "", resp.url):
+                return PortalStatus(
+                    reachable=True,
+                    authenticated=False,
+                    error="SURVEY_REQUIRED: GSB portalı zorunlu anket doldurmanızı istiyor.",
+                )
+            return parsed
         except requests.exceptions.SSLError:
             return PortalStatus(
                 reachable=False,
@@ -960,6 +1009,13 @@ class GSBPortalClient:
                         portal_status=parsed,
                     )
 
+                if page_has_survey(body, target_url or final_url):
+                    return LoginResult(
+                        status="survey_required",
+                        message="GSB portalı giriş öncesi zorunlu anket doldurmanızı istiyor. Tarayıcıda portalı açıp anketi tamamladıktan sonra tekrar bağlanın.",
+                        attempts=attempt,
+                    )
+
                 # Fallback check: fetch /index.html directly to verify if login actually succeeded
                 verify_resp = self._request(session, "GET", INDEX_URL, allow_redirects=True, timeout=5.0)
                 parsed_verify = parse_index_page(verify_resp.text)
@@ -975,6 +1031,13 @@ class GSBPortalClient:
                         attempts=attempt,
                         kicked_other_device=kicked_already,
                         portal_status=parsed_verify,
+                    )
+
+                if page_has_survey(verify_resp.text, verify_resp.url):
+                    return LoginResult(
+                        status="survey_required",
+                        message="GSB portalı giriş öncesi zorunlu anket doldurmanızı istiyor. Tarayıcıda portalı açıp anketi tamamladıktan sonra tekrar bağlanın.",
+                        attempts=attempt,
                     )
 
                 if page_has_login_form(verify_resp.text) and "giriş" in low_body and attempt >= 2:

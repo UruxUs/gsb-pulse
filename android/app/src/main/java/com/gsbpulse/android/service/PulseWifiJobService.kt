@@ -26,9 +26,9 @@ class PulseWifiJobService : JobService() {
         private const val JOB_ID_PERIODIC = 2042
         private const val JOB_ID_WIFI_WAKE = 2043
 
-        fun syncSchedule(context: Context, autoPilotEnabled: Boolean) {
+        fun syncSchedule(context: Context, keepBackgroundActive: Boolean) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-            if (!autoPilotEnabled) {
+            if (!keepBackgroundActive) {
                 scheduler.cancel(JOB_ID_PERIODIC)
                 scheduler.cancel(JOB_ID_WIFI_WAKE)
                 return
@@ -61,7 +61,8 @@ class PulseWifiJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val app = application as? GsbPulseApp ?: return false
         val engine = app.engine
-        if (!engine.vault.getSettings().autoPilot) {
+        val settings = engine.vault.getSettings()
+        if (!settings.autoPilot && !settings.showNotificationQuota) {
             QuotaNotificationHelper.cancel(this)
             return false
         }
@@ -69,7 +70,12 @@ class PulseWifiJobService : JobService() {
         runningJob?.cancel()
         runningJob = scope.launch {
             try {
-                engine.runAutoPilotCheckSuspend(freshWifiConnect = false)
+                if (settings.autoPilot) {
+                    engine.runAutoPilotCheckSuspend(freshWifiConnect = false)
+                } else {
+                    engine.refreshNowSuspend(quiet = true)
+                }
+                engine.syncNotificationNow()
             } finally {
                 jobFinished(params, false)
             }

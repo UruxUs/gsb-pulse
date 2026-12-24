@@ -101,6 +101,21 @@
         </div>
       </header>
 
+      <!-- Update Available Banner (dismissable per session) -->
+      <section class="import-banner hidden" id="update-banner">
+        <div class="import-banner-content">
+          <div class="import-tag">GÜNCELLEME</div>
+          <div>
+            <strong id="update-banner-title">Yeni sürüm mevcut</strong>
+            <p id="update-banner-desc"></p>
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="primary-btn sm" id="btn-update-banner-open">İndir</button>
+          <button type="button" class="icon-btn" id="btn-update-banner-dismiss" aria-label="Kapat" title="Bu oturumda gizle">×</button>
+        </div>
+      </section>
+
       <!-- Legacy Import Banner -->
       <section class="import-banner hidden" id="legacy-import-banner">
         <div class="import-banner-content">
@@ -151,6 +166,15 @@
               <button type="button" class="secondary-btn sm" id="btn-simple-see-quota">DNS'i Kapat ve Kotayı Gör</button>
             </div>
 
+            <!-- Survey required notice -->
+            <div class="dns-quota-callout hidden" id="simple-survey-callout">
+              <div>
+                <strong>GSB Portalı Zorunlu Anket İstiyor</strong>
+                <span class="muted">Bağlantı için tarayıcıda wifi.gsb.gov.tr adresini açıp anketi tamamlamanız gerekiyor.</span>
+              </div>
+              <button type="button" class="secondary-btn sm" id="btn-simple-open-survey">Tarayıcıda Aç</button>
+            </div>
+
             <!-- Simple Quota Bar -->
             <div class="simple-quota-box">
               <div class="simple-quota-head">
@@ -164,6 +188,7 @@
                 <span id="simple-quota-days">Kalan süre: —</span>
                 <span id="simple-quota-daily" class="mono">Günlük: —</span>
               </div>
+              <div class="quota-foot-note hidden" id="simple-social-note" style="margin-top:8px"></div>
             </div>
 
             <!-- Big Action Buttons -->
@@ -257,6 +282,14 @@
                   <span class="muted" id="portal-dns-callout-desc">Aktif DNS wifi.gsb.gov.tr adresini çözümleyemiyor.</span>
                 </div>
                 <button type="button" class="secondary-btn sm" id="btn-portal-see-quota">DNS'i Kapat ve Kotayı Gör</button>
+              </div>
+
+              <div class="dns-quota-callout hidden" id="portal-survey-callout">
+                <div>
+                  <strong>GSB Portalı Zorunlu Anket İstiyor</strong>
+                  <span class="muted">Bağlantı için tarayıcıda wifi.gsb.gov.tr adresini açıp anketi tamamlamanız gerekiyor.</span>
+                </div>
+                <button type="button" class="secondary-btn sm" id="btn-portal-open-survey">Tarayıcıda Aç</button>
               </div>
 
               <div class="hero-meta-grid">
@@ -399,6 +432,7 @@
                   </div>
                 </div>
               </div>
+              <div class="quota-foot-note hidden" id="social-quota-note"></div>
             </article>
 
             <!-- Live Speed -->
@@ -458,7 +492,7 @@
                 </div>
                 <div class="ctrl-info">
                   <div class="ctrl-title">Cloudflare WARP <span class="mini-tag" id="warp-badge">Kapalı</span></div>
-                  <div class="ctrl-sub">Hız kısıtlaması (DPI) aşımı ve şifreli tünel</div>
+                  <div class="ctrl-sub">Harici şifreli bağlantı istemcisi (kuruluysa kontrol eder)</div>
                 </div>
                 <button type="button" class="secondary-btn sm" id="btn-toggle-warp">Aç</button>
               </div>
@@ -823,8 +857,15 @@
                   </div>
                   <div class="setting-row">
                     <div>
-                      <strong>Güncelleme Kontrolü (Manuel)</strong>
-                      <span id="update-status-text">Arka planda otomatik çalışmaz. Yalnızca siz bastığınızda GitHub Releases'tan son sürüm numarasını okur; veri göndermez, dosya indirmez.</span>
+                      <strong>Açılışta Güncelleme Kontrol Et</strong>
+                      <span>Açılışta yalnızca salt-okunur sürüm dosyasını okur; veri göndermez, dosya indirmez. İsterseniz kapatabilirsiniz.</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" data-setting="auto_check_updates" /><span class="slider"></span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <strong>Güncelleme Kontrolü</strong>
+                      <span id="update-status-text">Mevcut platformunuz (Windows/Linux) için güncel sürümü kontrol eder; veri göndermez, dosya indirmez.</span>
                     </div>
                     <div style="display:flex; gap:6px; align-items:center;">
                       <button type="button" class="secondary-btn sm" id="btn-check-updates">Kontrol Et</button>
@@ -914,6 +955,32 @@
         <button type="submit" class="primary-btn" id="btn-acc-save">Şifreli Kaydet</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- MODAL 3: Cloudflare WARP Not Installed Guide -->
+  <dialog id="warp-help-dialog" class="modal-dialog" closedby="any" aria-labelledby="warp-dialog-title">
+    <div class="modal-inner">
+      <div class="modal-badge info">HARİCİ ARAÇ</div>
+      <h1 id="warp-dialog-title">Cloudflare WARP Kurulu Değil</h1>
+      <p class="modal-desc">
+        <strong>Neden çalışmıyor?</strong> Cloudflare WARP, GSB Pulse'un içinde gelmez ve otomatik kurulmaz. Bu düğme yalnızca bilgisayarınızda zaten kurulu olan WARP uygulamasını açıp kapatmaya yarar.
+      </p>
+      <div class="modal-info-box">
+        <strong>Not:</strong> Cloudflare WARP, bağlantıyı şifrelemek ve kararlı DNS kullanmak için isteğe bağlı bir araçtır; <strong>GSB'nin sunucu tarafındaki genel veya sosyal medya kotasını kaldırmaz.</strong>
+      </div>
+      <ol class="modal-steps">
+        <li>Aşağıdaki <strong>Resmi Siteyi Aç</strong> düğmesine veya doğrudan <button type="button" class="inline-link-btn" id="btn-warp-inline-link">one.one.one.one</button> bağlantısına tıklayıp işletim sisteminize uygun sürümü indirin.</li>
+        <li>İndirilen kurulum dosyasını çalıştırıp kurulumu tamamlayın. (Linux'ta sayfadaki paket yöneticisi yönergelerini takip edebilirsiniz.)</li>
+        <li>Cloudflare WARP uygulamasını bir kez açıp ilk kurulum onayını tamamlayın.</li>
+      </ol>
+      <p class="modal-desc">
+        <strong>Kurduktan sonra nasıl kullanılır?</strong> GSB Pulse birkaç saniye içinde WARP'ı otomatik algılar (algılamazsa uygulamayı kapatıp tekrar açın). Ardından <strong>Aç / Kapat</strong> düğmesiyle kontrol edebilirsiniz. Portal girişi sırasında sorun yaşarsanız Ayarlar'daki <em>"Girişte WARP'ı Geçici Duraklat"</em> seçeneğini açık bırakın.
+      </p>
+      <div class="modal-actions">
+        <button type="button" class="secondary-btn" id="btn-warp-help-close" autofocus>Kapat</button>
+        <button type="button" class="primary-btn" id="btn-warp-open-site">Resmi Siteyi Aç</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast Region (Native Popover Manual) -->

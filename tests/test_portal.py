@@ -370,6 +370,233 @@ SSID 1 : GSBWIFI
         self.assertAlmostEqual(st.packages[0].total_mb, 32768.0, places=1)
         self.assertAlmostEqual(st.packages[0].remaining_mb, 12288.0, places=1)
 
+    def test_update_manifest_and_platform_filtering(self) -> None:
+        from core.monitor import (
+            GITHUB_RELEASES_FALLBACK_URL,
+            select_platform_release_from_github_list,
+            select_platform_release_from_manifest,
+        )
+
+        manifest = {
+            "platforms": {
+                "windows": {"version": "2.1.3", "url": "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.3"},
+                "linux": {"version": "2.1.3", "url": "https://evil.example/fake.exe"},
+                "android": {"version": "2.1.4", "url": "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.4"},
+            }
+        }
+        self.assertEqual(
+            select_platform_release_from_manifest(manifest, "windows"),
+            ("2.1.3", "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.3"),
+        )
+        self.assertEqual(
+            select_platform_release_from_manifest(manifest, "linux"),
+            ("2.1.3", GITHUB_RELEASES_FALLBACK_URL),
+        )
+
+        gh_releases = [
+            {
+                "tag_name": "v2.1.4",
+                "html_url": "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.4",
+                "draft": False,
+                "prerelease": False,
+                "assets": [{"name": "GSB-Pulse-Android.apk"}],
+            },
+            {
+                "tag_name": "v2.1.3",
+                "html_url": "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.3",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {"name": "GSB-Pulse-Setup.exe"},
+                    {"name": "GSB-Pulse-Linux-amd64.deb"},
+                ],
+            },
+        ]
+        self.assertEqual(
+            select_platform_release_from_github_list(gh_releases, "windows"),
+            ("v2.1.3", "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.3"),
+        )
+        self.assertEqual(
+            select_platform_release_from_github_list(gh_releases, "linux"),
+            ("v2.1.3", "https://github.com/UruxUs/gsb-pulse/releases/tag/v2.1.3"),
+        )
+
+    def test_autopilot_needs_auth_respects_online_state(self) -> None:
+        from core.monitor import autopilot_needs_auth
+        from core.portal import PortalStatus
+
+        unauth_portal = PortalStatus(reachable=True, authenticated=False)
+        self.assertFalse(autopilot_needs_auth({"online": True, "captive_portal": False}, unauth_portal))
+        self.assertTrue(autopilot_needs_auth({"online": True, "captive_portal": True}, unauth_portal))
+        self.assertTrue(autopilot_needs_auth({"online": False, "captive_portal": False}, unauth_portal))
+        self.assertFalse(autopilot_needs_auth({"online": False, "captive_portal": False}, PortalStatus(reachable=False, authenticated=False)))
+
+    def test_social_quota_notifications_dedupe_and_reset(self) -> None:
+        from core.monitor import PulseEngine
+        from core.portal import PortalStatus, QuotaPackage
+
+        def _make_status(owner: str, primary_rem: float, social_rem: float) -> PortalStatus:
+            return PortalStatus(
+                reachable=True,
+                authenticated=True,
+                owner_name=owner,
+                packages=[
+                    QuotaPackage(
+                        package_type="Total",
+                        total_mb=32768.0,
+                        remaining_mb=primary_rem,
+                        used_mb=32768.0 - primary_rem,
+                        percent_remaining=primary_rem / 327.68,
+                        percent_used=100.0 - (primary_rem / 327.68),
+                    ),
+                    QuotaPackage(
+                        package_type="Social Media",
+                        total_mb=5120.0,
+                        remaining_mb=social_rem,
+                        used_mb=5120.0 - social_rem,
+                        percent_remaining=social_rem / 51.2,
+                        percent_used=100.0 - (social_rem / 51.2),
+                    ),
+                ],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            v = Vault(Path(td) / "cfg.json", Path(td) / "hist.json")
+            eng = PulseEngine(vault=v)
+            events: list[tuple[str, dict]] = []
+            eng.subscribe(lambda et, p: events.append((et, p)))
+
+            # Low social quota fires once, not on repeat polls
+            eng._check_quota_notifications(_make_status("USER1", 10000.0, 200.0))
+            eng._check_quota_notifications(_make_status("USER1", 9900.0, 150.0))
+            self.assertEqual(len([e for e in events if e[0] == "notify"]), 1)
+            self.assertEqual(events[0][1]["title"], "Sosyal Medya Kotası Azaldı")
+
+            # Depleted social quota fires once, not on repeat polls
+            eng._check_quota_notifications(_make_status("USER1", 9800.0, 0.5))
+            eng._check_quota_notifications(_make_status("USER1", 9700.0, 0.0))
+            self.assertEqual(len([e for e in events if e[0] == "notify"]), 2)
+            self.assertEqual(events[1][1]["title"], "Sosyal Medya Kotası Bitti")
+
+            # Separate account is tracked independently
+            eng._check_quota_notifications(_make_status("USER2", 10000.0, 0.0))
+            self.assertEqual(len([e for e in events if e[0] == "notify"]), 3)
+
+            # Monthly refill clears flags for USER1 so future drop notifies once again
+            eng._check_quota_notifications(_make_status("USER1", 32768.0, 5120.0))
+            eng._check_quota_notifications(_make_status("USER1", 30000.0, 180.0))
+            self.assertEqual(len([e for e in events if e[0] == "notify"]), 4)
+
+    def test_survey_detection_and_no_false_positive_on_announcement(self) -> None:
+        from core.portal import page_has_survey
+
+        index_with_announcement = SAMPLE_EN_INDEX.replace(
+            '<span class="myinfo">TEST KULLANICI</span>',
+            '<span class="myinfo">TEST KULLANICI</span><span class="myinfoDuyuru">Yurt memnuniyet anketi için tıklayın, anketi tamamla</span>',
+        )
+        self.assertFalse(page_has_survey(index_with_announcement, "https://wifi.gsb.gov.tr/index.html"))
+        self.assertFalse(page_has_survey(SAMPLE_LOGIN_WITH_UNUSED_CAPTCHA_SCRIPT, "https://wifi.gsb.gov.tr/login.html"))
+        self.assertTrue(page_has_survey("<html><body><p>Anket</p></body></html>", "https://wifi.gsb.gov.tr/anket.html"))
+        self.assertTrue(
+            page_has_survey(
+                '<html><body><form action="/submit"><p>Lütfen memnuniyet anketi sorularını yanıtlayın</p><button>Gönder</button></form></body></html>',
+                "https://wifi.gsb.gov.tr/form.html",
+            )
+        )
+
+    def test_quiet_refresh_preserves_quota_on_transient_timeout(self) -> None:
+        from unittest.mock import patch
+        from core.monitor import PulseEngine
+        from core.portal import PortalStatus, QuotaPackage
+
+        with tempfile.TemporaryDirectory() as td:
+            v = Vault(Path(td) / "cfg.json", Path(td) / "hist.json")
+            eng = PulseEngine(vault=v)
+            eng._internet = {"online": True, "captive_portal": False, "latency_ms": 20}
+            eng._portal = PortalStatus(
+                reachable=True,
+                authenticated=True,
+                owner_name="USER1",
+                packages=[
+                    QuotaPackage(
+                        package_type="Total",
+                        total_mb=32768.0,
+                        remaining_mb=15000.0,
+                        used_mb=17768.0,
+                        percent_remaining=45.7,
+                        percent_used=54.3,
+                    )
+                ],
+            )
+            with patch.object(
+                eng.portal_client,
+                "fetch_status",
+                return_value=PortalStatus(reachable=False, authenticated=False, error="GSB portalı zaman aşımına uğradı."),
+            ):
+                kept = eng._refresh_portal(quiet=True)
+            self.assertTrue(kept.authenticated)
+            self.assertAlmostEqual(kept.primary_package().remaining_mb, 15000.0, places=1)
+
+    def test_wifi_profile_lookup_and_different_ssid_switch(self) -> None:
+        from unittest.mock import patch
+        import core.wifi_bssid as wb
+
+        sample_tr = """
+Profiles on interface Wi-Fi:
+    Tüm Kullanıcı Profili : EvWifi5G
+    All User Profile     : GSBWIFI
+"""
+        self.assertEqual(wb._find_matching_profile(sample_tr, "evwifi5g"), "EvWifi5G")
+        self.assertEqual(wb._find_matching_profile(sample_tr, "GSBWIFI"), "GSBWIFI")
+        self.assertIsNone(wb._find_matching_profile(sample_tr, "BilinmeyenAg"))
+
+        # Unsaved non-GSB network must fail cleanly without disconnecting
+        fake_profiles = MagicMock(returncode=0, stdout=sample_tr.encode("utf-8"), stderr=b"")
+        with patch.object(wb.sys, "platform", "win32"), patch.object(wb.subprocess, "run", return_value=fake_profiles):
+            ok, msg, exact = wb.connect_to_bssid("YeniSifreliAg", "aa:bb:cc:dd:ee:ff")
+        self.assertFalse(ok)
+        self.assertFalse(exact)
+        self.assertIn("kaydedilmemiş", msg.lower())
+
+        # Switching to a saved DIFFERENT SSID must call netsh wlan connect directly (no WlanDisconnect)
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            calls.append(list(cmd))
+            if "show" in cmd:
+                return MagicMock(returncode=0, stdout=sample_tr.encode("utf-8"), stderr=b"")
+            return MagicMock(returncode=0, stdout=b"Connection request was completed successfully.", stderr=b"")
+
+        wifi_seq = iter([
+            {"connected": True, "ssid": "GSBWIFI", "bssid": "11:22:33:44:55:66"},
+            {"connected": True, "ssid": "EvWifi5G", "bssid": "aa:bb:cc:dd:ee:ff"},
+        ])
+        with (
+            patch.object(wb.sys, "platform", "win32"),
+            patch.object(wb.subprocess, "run", side_effect=fake_run),
+            patch.object(wb, "get_wifi_info", side_effect=lambda: next(wifi_seq)),
+            patch.object(wb.ctypes, "WinDLL", side_effect=AssertionError("WlanDisconnect should not run on SSID switch"), create=True),
+        ):
+            ok, msg, exact = wb.connect_to_bssid("EvWifi5G", "aa:bb:cc:dd:ee:ff")
+        self.assertTrue(ok)
+        self.assertTrue(exact)
+        self.assertTrue(any(c[:3] == ["netsh", "wlan", "connect"] and "name=EvWifi5G" in c for c in calls))
+
+    def test_warp_modal_has_clickable_link_and_quota_disclaimer(self) -> None:
+        html = (Path(__file__).resolve().parent.parent / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="btn-warp-inline-link"', html)
+        self.assertIn("genel veya sosyal medya kotasını kaldırmaz", html.lower())
+
+    def test_semver_prerelease_comparison(self) -> None:
+        from core.monitor import is_newer_version
+
+        self.assertTrue(is_newer_version("v2.2.0", "2.2.0-beta.1"))
+        self.assertTrue(is_newer_version("v2.2.0-beta.2", "2.2.0-beta.1"))
+        self.assertTrue(is_newer_version("2.2.0-beta.1", "2.1.4"))
+        self.assertFalse(is_newer_version("2.1.4", "2.2.0-beta.1"))
+        self.assertFalse(is_newer_version("2.2.0-beta.1", "2.2.0"))
+        self.assertFalse(is_newer_version("v2.2.0-beta.1", "2.2.0-beta.1"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,81 @@
+name: Publish Verified Release (Cloud-to-Cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.2.0-beta.1 or v2.2.0)"
+        required: true
+        type: string
+      title:
+        description: "Release title"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as GitHub Pre-release"
+        required: true
+        default: true
+        type: boolean
+      android_run_id:
+        description: "Verified green Android workflow run ID"
+        required: true
+        type: string
+      windows_run_id:
+        description: "Verified green Windows workflow run ID"
+        required: true
+        type: string
+      linux_run_id:
+        description: "Verified green Linux workflow run ID"
+        required: true
+        type: string
+      notes:
+        description: "Release notes (Markdown)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Guard against overwriting historical stable releases
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$TAG" = "v2.1.3" ] || [ "$TAG" = "v2.1.4" ] || [ "$TAG" = "v2.1.2" ] || [ "$TAG" = "v2.1.1" ] || [ "$TAG" = "v2.1.0" ] || [ "$TAG" = "v2.0.0" ]; then
+            echo "Refusing to overwrite historical release $TAG"
+            exit 1
+          fi
+
+      - name: Download verified artifacts from green CI runs (cloud-to-cloud)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          gh run download "${{ inputs.android_run_id }}" -R "$REPO" -n "GSB-Pulse-Android-APK" -D release-assets
+          gh run download "${{ inputs.windows_run_id }}" -R "$REPO" -n "GSB-Pulse-Windows-Dist" -D release-assets
+          gh run download "${{ inputs.linux_run_id }}" -R "$REPO" -n "GSB-Pulse-Linux-Dist" -D release-assets
+          ls -lh release-assets
+
+      - name: Create or update target release and attach all 5 verified binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            ARGS=(release create "$TAG" -R "$REPO" --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}")
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh "${ARGS[@]}" release-assets/*
+          else
+            gh release upload "$TAG" -R "$REPO" release-assets/* --clobber
+          fi

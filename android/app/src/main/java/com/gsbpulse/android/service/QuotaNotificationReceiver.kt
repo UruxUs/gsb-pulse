@@ -4,6 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.gsbpulse.android.GsbPulseApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class QuotaNotificationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -14,10 +18,30 @@ class QuotaNotificationReceiver : BroadcastReceiver() {
                 engine.onNotificationDismissedByUser()
             }
             QuotaNotificationHelper.ACTION_CONNECT -> {
-                engine.connectNow(silent = false)
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        withTimeoutOrNull(25_000L) {
+                            engine.connectNowSuspend(silent = false, source = "user")
+                            engine.syncNotificationNow()
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
             QuotaNotificationHelper.ACTION_REFRESH -> {
-                engine.refreshNow(quiet = true)
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        withTimeoutOrNull(25_000L) {
+                            engine.refreshNowSuspend(quiet = true)
+                            engine.syncNotificationNow()
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
         }
     }

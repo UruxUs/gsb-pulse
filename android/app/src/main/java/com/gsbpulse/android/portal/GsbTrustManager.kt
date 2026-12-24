@@ -57,8 +57,11 @@ class GsbTrustManager(
     var lastRejectedCertSummary: String = ""
         private set
 
-    private val mozillaTrustAnchors: Set<TrustAnchor> by lazy {
-        mozillaRoots.map { TrustAnchor(it, null) }.toSet()
+    private val allTrustAnchors: Set<TrustAnchor> by lazy {
+        val anchors = HashSet<TrustAnchor>()
+        mozillaRoots.forEach { anchors.add(TrustAnchor(it, null)) }
+        platformTrustManager.acceptedIssuers.forEach { anchors.add(TrustAnchor(it, null)) }
+        anchors
     }
 
     private val mergedIssuers: Array<X509Certificate> by lazy {
@@ -147,8 +150,8 @@ class GsbTrustManager(
         }
 
         // 3) If server omitted intermediate CA certs (Chrome fills via AIA), try strict PKIX path
-        //    building with bundled public intermediates, still anchored ONLY to Mozilla Root CAs.
-        if (intermediateHints.isNotEmpty() && mozillaTrustAnchors.isNotEmpty()) {
+        //    building with bundled public intermediates, anchored to Mozilla or Platform Root CAs.
+        if (intermediateHints.isNotEmpty() && allTrustAnchors.isNotEmpty()) {
             try {
                 validateWithIntermediateHints(chain)
                 lastRejectedCertSummary = ""
@@ -173,7 +176,7 @@ class GsbTrustManager(
             addAll(chain)
             addAll(intermediateHints)
         }
-        val params = PKIXBuilderParameters(mozillaTrustAnchors, selector).apply {
+        val params = PKIXBuilderParameters(allTrustAnchors, selector).apply {
             isRevocationEnabled = false
             addCertStore(CertStore.getInstance("Collection", CollectionCertStoreParameters(allCandidates)))
         }
@@ -202,10 +205,20 @@ class GsbTrustManager(
             synchronized(this) {
                 cachedInstance?.let { return it }
                 val res = context.applicationContext.resources
-                val tm = res.openRawResource(R.raw.mozilla_roots).use { rootStream ->
-                    res.openRawResource(R.raw.gsb_intermediates).use { interStream ->
-                        fromPemStreams(rootStream, interStream)
+                val tm = runCatching {
+                    res.openRawResource(R.raw.mozilla_roots).use { rootStream ->
+                        res.openRawResource(R.raw.gsb_intermediates).use { interStream ->
+                            fromPemStreams(rootStream, interStream)
+                        }
                     }
+                }.getOrElse {
+                    val platformTm = defaultPlatformTrustManager()
+                    GsbTrustManager(
+                        platformTrustManager = platformTm,
+                        mozillaTrustManager = platformTm,
+                        mozillaRoots = emptyList(),
+                        intermediateHints = emptyList(),
+                    )
                 }
                 cachedInstance = tm
                 return tm
@@ -251,6 +264,8 @@ class GsbTrustManager(
         }
 
         private fun buildTrustManager(roots: List<X509Certificate>): X509TrustManager {
+            // An empty KeyStore makes TrustManagerFactory throw; fall back to the platform store (never trust-all).
+            if (roots.isEmpty()) return defaultPlatformTrustManager()
             val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
             roots.forEachIndexed { idx, cert ->
                 ks.setCertificateEntry("mozilla-ca-$idx", cert)
